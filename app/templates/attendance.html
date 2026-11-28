@@ -1,0 +1,297 @@
+{% extends "base.html" %}
+
+{% block title %}Attendance — FaceTrack Attendance{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-4 anim-lead">
+    <div>
+        <div class="text-coral small fw-bold text-uppercase mb-1" style="letter-spacing: 0.08em;">
+            <i class="bi bi-shield-check me-1"></i>Multi-Face Recognition + Dual PAD
+        </div>
+        <h1 class="mb-1">Attendance &amp; Verification</h1>
+        <p class="text-muted mb-0">Verify live webcam bursts (LBP+FFT Texture &amp; Eye-Blink EAR) or upload multi-face class photos.</p>
+    </div>
+    <form action="{{ url_for('main.export_attendance') }}" method="POST" class="d-inline">
+        <input type="hidden" name="course" value="{{ selected_course }}">
+        <input type="hidden" name="date" value="{{ selected_date }}">
+        <button type="submit" class="btn btn-outline-success">
+            <i class="bi bi-file-earmark-spreadsheet me-1"></i>Export CSV
+        </button>
+    </form>
+</div>
+
+<div class="row g-4 mb-4">
+    <!-- Live Multi-Frame Webcam Attendance -->
+    <div class="col-lg-6" id="live-camera">
+        <div class="card h-100 anim-support" style="--enter-delay: 40ms;">
+            <div class="card-header py-3 px-4 d-flex justify-content-between align-items-center">
+                <h2 class="h5 fw-bold mb-0">
+                    <i class="bi bi-camera-video me-2 text-coral"></i>Live Webcam Check-In
+                </h2>
+                <span class="spec-pill" id="liveCamStatusBadge">Camera Idle</span>
+            </div>
+            <div class="card-body p-4 d-flex flex-column">
+                <div class="row g-2 mb-3">
+                    <div class="col-md-7">
+                        <label for="liveCourse" class="form-label small text-uppercase fw-bold text-muted mb-1">Course</label>
+                        <select class="form-select form-select-sm" id="liveCourse">
+                            {% for course in courses %}
+                                <option value="{{ course }}" {% if selected_course == course %}selected{% endif %}>{{ course }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-5">
+                        <label for="liveStrategy" class="form-label small text-uppercase fw-bold text-muted mb-1">Liveness Mode</label>
+                        <select class="form-select form-select-sm" id="liveStrategy">
+                            <option value="combined" selected>Combined (Texture + Blink)</option>
+                            <option value="texture">Texture Only (LBP + FFT)</option>
+                            <option value="blink">Blink Only (EAR)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="webcam-container mb-3" id="liveWebcamBox">
+                    <div class="scan-beam" aria-hidden="true"></div>
+                    <video id="liveAttVideo" autoplay playsinline muted class="webcam-video d-none"></video>
+                    <div id="liveAttPlaceholder" class="webcam-placeholder">
+                        <i class="bi bi-webcam fs-1 mb-2 d-block"></i>
+                        <p class="mb-0 small">Start camera to capture a 1.5s multi-frame burst for live recognition &amp; blink liveness</p>
+                    </div>
+                </div>
+                <canvas id="liveAttCanvas" class="d-none"></canvas>
+
+                <div class="d-flex flex-wrap gap-2 mb-2">
+                    <button type="button" id="startLiveCamBtn" class="btn btn-outline-primary flex-grow-1">
+                        <i class="bi bi-play-circle me-1"></i>Start Camera
+                    </button>
+                    <button type="button" id="verifyLiveBurstBtn" class="btn btn-primary flex-grow-1" disabled>
+                        <i class="bi bi-shield-check me-1"></i>Scan &amp; Verify (Blink)
+                    </button>
+                    <button type="button" id="stopLiveCamBtn" class="btn btn-outline-danger" disabled>
+                        <i class="bi bi-stop-circle"></i>
+                    </button>
+                </div>
+                <div id="liveCamFeedback" class="small text-muted mt-1"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Upload Image / Class Frame + Filter Records -->
+    <div class="col-lg-6 d-flex flex-column gap-4">
+        <div class="card anim-support" style="--enter-delay: 75ms;">
+            <div class="card-header py-3 px-4">
+                <h2 class="h5 fw-bold mb-0">
+                    <i class="bi bi-people-fill me-2 text-coral"></i>Upload Photo / Class Frame
+                </h2>
+            </div>
+            <div class="card-body p-4">
+                <form id="markAttendanceForm" action="{{ url_for('main.mark_attendance') }}" method="POST" enctype="multipart/form-data" class="needs-validation" novalidate data-require-single-image="true">
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-7">
+                            <label for="markCourse" class="form-label small text-uppercase fw-bold text-muted mb-1">Course</label>
+                            <select class="form-select form-select-sm" id="markCourse" name="course" required>
+                                {% for course in courses %}
+                                    <option value="{{ course }}" {% if selected_course == course %}selected{% endif %}>{{ course }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-5">
+                            <label for="uploadStrategy" class="form-label small text-uppercase fw-bold text-muted mb-1">Liveness Mode</label>
+                            <select class="form-select form-select-sm" id="uploadStrategy" name="liveness_strategy">
+                                <option value="combined" selected>Texture (LBP + FFT)</option>
+                                <option value="texture">Texture Only</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <div class="upload-drop-zone" id="attendanceDropZone">
+                            <input type="file" class="form-control d-none image-file-input" id="attendanceImage" name="image" accept="image/*" data-preview-target="#attendancePreviewGrid">
+                            <label for="attendanceImage" class="upload-drop-label mb-0 py-3">
+                                <i class="bi bi-image fs-3 text-coral d-block mb-1"></i>
+                                <span class="fw-semibold d-block text-white">Drop single or multi-face classroom photo here</span>
+                                <span class="small text-muted">Detects all faces, prevents duplicates, rejects unknowns</span>
+                            </label>
+                        </div>
+                        <div id="attendancePreviewGrid" class="preview-grid mt-2"></div>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary w-100">
+                        <i class="bi bi-shield-check me-1"></i>Detect Faces &amp; Mark Attendance
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        <div class="card flex-grow-1 anim-support" style="--enter-delay: 100ms;">
+            <div class="card-header py-3 px-4">
+                <h2 class="h5 fw-bold mb-0">
+                    <i class="bi bi-funnel me-2 text-coral"></i>Filter Attendance Records
+                </h2>
+            </div>
+            <div class="card-body p-4">
+                <form action="{{ url_for('main.attendance') }}" method="GET" class="row g-2">
+                    <div class="col-md-6">
+                        <label for="filterCourse" class="form-label small text-uppercase fw-bold text-muted mb-1">Course</label>
+                        <select class="form-select form-select-sm" id="filterCourse" name="course">
+                            <option value="">All Courses</option>
+                            {% for course in courses %}
+                                <option value="{{ course }}" {% if selected_course == course %}selected{% endif %}>{{ course }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="filterDate" class="form-label small text-uppercase fw-bold text-muted mb-1">Date</label>
+                        <input type="date" class="form-control form-control-sm" id="filterDate" name="date" value="{{ selected_date }}">
+                    </div>
+                    <div class="col-12 d-flex flex-wrap gap-2 pt-2">
+                        <button type="submit" class="btn btn-sm btn-primary">
+                            <i class="bi bi-search me-1"></i>Apply
+                        </button>
+                        <a href="{{ url_for('main.attendance') }}" class="btn btn-sm btn-outline-secondary">Reset</a>
+                        <a href="{{ url_for('main.attendance', date=today) }}" class="btn btn-sm btn-outline-info">Today Only</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Live / Last Scan Annotated Result Panel -->
+<div id="scanResultPanel" class="card mb-4 result-reveal {% if not last_result %}d-none{% endif %}">
+    <div class="card-header py-3 px-4 d-flex justify-content-between align-items-center">
+        <h2 class="h5 fw-bold mb-0">
+            <i class="bi bi-bounding-box me-2 text-coral"></i>Verification Result
+        </h2>
+        <span id="scanLatencyBadge" class="spec-pill tabular-nums">
+            {% if last_result %}{{ last_result.faces_detected }} face(s) &bull; {{ "%.0f"|format(last_result.latency_ms) }} ms{% endif %}
+        </span>
+    </div>
+    <div class="card-body p-4">
+        <div class="row g-3 align-items-start">
+            <div class="col-md-5 text-center">
+                <img id="scanAnnotatedImg" src="{% if last_result %}{{ last_result.annotated_image }}{% endif %}" alt="Annotated Detection" class="img-fluid rounded border border-secondary" style="max-height: 320px;">
+            </div>
+            <div class="col-md-7">
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Identity</th>
+                                <th>Similarity</th>
+                                <th>Liveness</th>
+                                <th>Outcome</th>
+                            </tr>
+                        </thead>
+                        <tbody id="scanFacesTableBody">
+                            {% if last_result %}
+                                {% for face in last_result.faces %}
+                                <tr>
+                                    <td class="tabular-nums">{{ face.face_index }}</td>
+                                    <td>
+                                        <div class="fw-semibold">{{ face.name }}</div>
+                                        <small class="text-muted">{{ face.roll_no }}</small>
+                                    </td>
+                                    <td class="tabular-nums">{{ "%.1f"|format(face.confidence * 100) }}%</td>
+                                    <td class="tabular-nums">
+                                        {{ "%.1f"|format(face.liveness_score * 100) }}%
+                                        <div class="small text-muted">{{ face.liveness_method }}{% if face.blink_count is not none %} (blinks: {{ face.blink_count }}){% endif %}</div>
+                                    </td>
+                                    <td>
+                                        {% if face.status == 'present' %}
+                                            <span class="status-badge badge-present">Present</span>
+                                        {% elif face.status == 'duplicate' %}
+                                            <span class="status-badge badge-present">Already Marked</span>
+                                        {% elif face.status == 'flagged' %}
+                                            <span class="status-badge badge-flagged">Flagged</span>
+                                        {% else %}
+                                            <span class="status-badge badge-absent">Unknown Rejected</span>
+                                        {% endif %}
+                                        <div class="small text-muted mt-1">{{ face.notes }}</div>
+                                    </td>
+                                </tr>
+                                {% endfor %}
+                            {% endif %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card anim-panel" style="--enter-delay: 120ms;">
+    <div class="card-header py-3 px-4 d-flex justify-content-between align-items-center">
+        <h2 class="h5 fw-bold mb-0">Attendance Log</h2>
+        <span class="spec-pill tabular-nums">{{ records|length }} record(s)</span>
+    </div>
+    <div class="card-body p-0">
+        {% if records %}
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>Roll No</th>
+                            <th>Course</th>
+                            <th>Time</th>
+                            <th>Confidence</th>
+                            <th>Liveness</th>
+                            <th>Status</th>
+                            <th>Flagged</th>
+                            <th class="text-end">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for rec in records %}
+                            <tr>
+                                <td class="fw-semibold">{{ rec.student_name }}</td>
+                                <td><code>{{ rec.roll_no }}</code></td>
+                                <td class="text-muted">{{ rec.course }}</td>
+                                <td class="tabular-nums">
+                                    <span class="d-block">{{ rec.time }}</span>
+                                    <small class="text-coral">{{ rec.date }}</small>
+                                </td>
+                                <td class="tabular-nums">{{ "%.1f"|format(rec.confidence * 100) }}%</td>
+                                <td class="tabular-nums">
+                                    {{ "%.1f"|format(rec.liveness_score * 100) }}%
+                                    <div class="small text-muted">{{ rec.liveness_method }}</div>
+                                </td>
+                                <td>
+                                    {% if rec.status == 'present' %}
+                                        <span class="status-badge badge-present">Present</span>
+                                    {% elif rec.status == 'flagged' %}
+                                        <span class="status-badge badge-flagged">Flagged</span>
+                                    {% else %}
+                                        <span class="status-badge badge-absent">{{ rec.status|capitalize }}</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if rec.flagged %}
+                                        <span class="status-badge badge-flagged">Yes</span>
+                                    {% else %}
+                                        <span class="spec-pill">No</span>
+                                    {% endif %}
+                                </td>
+                                <td class="text-end">
+                                    <form action="{{ url_for('main.delete_attendance_record', record_id=rec.id) }}" method="POST" class="d-inline">
+                                        <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete this attendance record">
+                                            <i class="bi bi-trash"></i>
+                                        </button>
+                                    </form>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <div class="text-center py-5 text-muted">
+                <i class="bi bi-calendar-x fs-1 d-block mb-2"></i>
+                <p class="mb-0">No attendance records match the selected filters.</p>
+            </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+
+{% block title %}Flagged Review — FaceTrack Attendance{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-4 anim-lead">
+    <div>
+        <div class="text-coral small fw-bold text-uppercase mb-1" style="letter-spacing: 0.08em;">
+            <i class="bi bi-shield-exclamation me-1"></i>Human-in-the-Loop Override
+        </div>
+        <h1 class="mb-1">Flagged Attendance Review</h1>
+        <p class="text-muted mb-0">Inspect low-confidence or suspected spoof detections and confirm or reject manually.</p>
+    </div>
+    <span class="status-badge badge-flagged fs-6 px-3 py-2 tabular-nums">
+        {{ records|length }} Pending Review
+    </span>
+</div>
+
+<div class="card anim-panel" style="--enter-delay: 60ms;">
+    <div class="card-body p-0">
+        {% if records %}
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Snapshot</th>
+                            <th>Student Info</th>
+                            <th>Course &amp; Time</th>
+                            <th>Confidence</th>
+                            <th>Liveness</th>
+                            <th>Flag Reason</th>
+                            <th style="min-width: 300px;">Review Decision</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for rec in records %}
+                            <tr>
+                                <td>
+                                    {% if rec.snapshot_url %}
+                                        <img src="{{ rec.snapshot_url }}" alt="Flagged face" class="rounded border border-secondary" style="width: 64px; height: 64px; object-fit: cover;">
+                                    {% else %}
+                                        <span class="text-muted small">No crop</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <div class="fw-semibold">{{ rec.student_name }}</div>
+                                    <div class="small text-muted mt-1"><code>{{ rec.roll_no }}</code></div>
+                                </td>
+                                <td>
+                                    <div>{{ rec.course }}</div>
+                                    <div class="small text-coral tabular-nums">{{ rec.date }} at {{ rec.time }}</div>
+                                </td>
+                                <td class="tabular-nums fw-semibold">{{ "%.1f"|format(rec.confidence * 100) }}%</td>
+                                <td class="tabular-nums">
+                                    <span class="fw-semibold">{{ "%.1f"|format(rec.liveness_score * 100) }}%</span>
+                                    <div class="small text-muted">{{ rec.liveness_method }}</div>
+                                </td>
+                                <td>
+                                    <span class="small text-muted">{{ rec.notes or "Manual verification required" }}</span>
+                                </td>
+                                <td>
+                                    <form action="{{ url_for('main.update_review') }}" method="POST" class="d-flex flex-column flex-sm-row gap-2 align-items-stretch align-items-sm-center">
+                                        <input type="hidden" name="record_id" value="{{ rec.id }}">
+                                        <input type="text" name="notes" class="form-control form-control-sm" placeholder="Optional reviewer notes..." value="{{ rec.notes }}">
+                                        <div class="btn-group btn-group-sm flex-shrink-0" role="group">
+                                            <button type="submit" name="action" value="confirm" class="btn btn-success">
+                                                <i class="bi bi-check-lg me-1"></i>Confirm
+                                            </button>
+                                            <button type="submit" name="action" value="reject" class="btn btn-danger">
+                                                <i class="bi bi-x-lg me-1"></i>Reject
+                                            </button>
+                                        </div>
+                                    </form>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <div class="text-center py-5 text-muted">
+                <i class="bi bi-check2-all fs-1 d-block mb-2" style="color: var(--status-success);"></i>
+                <h2 class="h5 fw-bold text-white">All Clear</h2>
+                <p class="mb-3">There are currently no flagged attendance cases awaiting review.</p>
+                <a href="{{ url_for('main.attendance') }}" class="btn btn-sm btn-outline-primary">Go to Attendance</a>
+            </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

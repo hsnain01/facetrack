@@ -1,0 +1,99 @@
+# ==============================================================================
+# Project-Specific Biometric, Security & Evaluation Exclusions
+# ==============================================================================
+data/enrolled/*
+data/embeddings/*
+data/test/*
+data/spoof/*
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite
+data/.encryption_key
+data/.mplcache/
+data/olivetti_cache/
+evaluation/results/
+bin/
+app/static/uploads/*
+!app/static/uploads/.gitkeep
+
+# ==============================================================================
+# Environment & Virtual Environments
+# ==============================================================================
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# ==============================================================================
+# Byte-compiled / Optimized / DLL Files
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# ==============================================================================
+# Distribution / Packaging
+# ==============================================================================
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# ==============================================================================
+# Testing, Coverage & Type Checking
+# ==============================================================================
+.pytest_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+htmlcov/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.ruff_cache/
+
+# ==============================================================================
+# IDEs & Editors
+# ==============================================================================
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ==============================================================================
+# OS & Logs
+# ==============================================================================
+.DS_Store
+Thumbs.db
+*.log
+logs/

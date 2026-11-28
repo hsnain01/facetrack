@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+
+{% block title %}Audit Logs — FaceTrack Attendance{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-4 anim-lead">
+    <div>
+        <div class="text-coral small fw-bold text-uppercase mb-1" style="letter-spacing: 0.08em;">
+            <i class="bi bi-shield-lock me-1"></i>Governance &amp; Traceability
+        </div>
+        <h1 class="mb-1">Privacy &amp; Security Audit Logs</h1>
+        <p class="text-muted mb-0">Immutable trail of biometric enrollments, attendance marks, manual overrides, exports, and erasures.</p>
+    </div>
+    <span class="spec-pill fs-6 px-3 py-2 tabular-nums">{{ logs|length }} Event(s)</span>
+</div>
+
+<div class="card anim-panel" style="--enter-delay: 60ms;">
+    <div class="card-body p-0">
+        {% if logs %}
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Timestamp</th>
+                            <th>Action</th>
+                            <th>Actor</th>
+                            <th>Details</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for entry in logs %}
+                            <tr>
+                                <td class="small text-nowrap text-coral tabular-nums">{{ entry.timestamp }}</td>
+                                <td><code>{{ entry.action }}</code></td>
+                                <td class="small text-muted">{{ entry.user_name }}</td>
+                                <td class="small">{{ entry.details }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <div class="text-center py-5 text-muted">
+                <i class="bi bi-journal-x fs-1 d-block mb-2"></i>
+                <p class="mb-0">No audit log events recorded yet.</p>
+            </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

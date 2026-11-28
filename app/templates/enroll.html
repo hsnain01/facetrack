@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+
+{% block title %}Enroll Student — FaceTrack Attendance{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-4 anim-lead">
+    <div>
+        <div class="text-coral small fw-bold text-uppercase mb-1" style="letter-spacing: 0.08em;">
+            <i class="bi bi-lock-fill me-1"></i>Encrypted Biometric Onboarding
+        </div>
+        <h1 class="mb-1">Enroll New Student</h1>
+        <p class="text-muted mb-0">Capture varied poses and lighting via webcam or upload photos (one face per image).</p>
+    </div>
+    <a href="{{ url_for('main.students') }}" class="btn btn-outline-secondary">
+        <i class="bi bi-people me-1"></i>View Students
+    </a>
+</div>
+
+<form id="enrollForm" action="{{ url_for('main.enroll') }}" method="POST" enctype="multipart/form-data" class="needs-validation" novalidate data-require-image="true">
+    <div class="row g-4">
+        <div class="col-lg-6">
+            <div class="card h-100 anim-support" style="--enter-delay: 40ms;">
+                <div class="card-header py-3 px-4">
+                    <h2 class="h5 fw-bold mb-0">
+                        <i class="bi bi-person-vcard me-2 text-coral"></i>Student Information &amp; Upload
+                    </h2>
+                </div>
+                <div class="card-body p-4">
+                    <div class="mb-3">
+                        <label for="name" class="form-label small text-uppercase fw-bold text-muted" style="letter-spacing: 0.05em;">Full Name <span class="text-coral">*</span></label>
+                        <input type="text" class="form-control" id="name" name="name" placeholder="e.g., Ayesha Khan" required>
+                        <div class="invalid-feedback">Please enter the student's full name.</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="roll_no" class="form-label small text-uppercase fw-bold text-muted" style="letter-spacing: 0.05em;">Roll Number <span class="text-coral">*</span></label>
+                        <input type="text" class="form-control" id="roll_no" name="roll_no" placeholder="e.g., CS-2026-042" required>
+                        <div class="invalid-feedback">Please enter a unique roll number.</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="course" class="form-label small text-uppercase fw-bold text-muted" style="letter-spacing: 0.05em;">Primary Course</label>
+                        <select class="form-select" id="course" name="course">
+                            {% for course in courses %}
+                                <option value="{{ course }}">{{ course }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="enrollImages" class="form-label small text-uppercase fw-bold text-muted" style="letter-spacing: 0.05em;">Upload Facial Images</label>
+                        <div class="upload-drop-zone" id="enrollDropZone">
+                            <input type="file" class="form-control d-none image-file-input" id="enrollImages" name="images" accept="image/*" multiple data-preview-target="#enrollPreviewGrid">
+                            <label for="enrollImages" class="upload-drop-label mb-0">
+                                <i class="bi bi-cloud-arrow-up fs-2 text-coral d-block mb-2"></i>
+                                <span class="fw-semibold d-block text-white">Drag &amp; drop images here or click to browse</span>
+                                <span class="small text-muted">Recommended: 5–10 varied pose/lighting photos (PNG, JPG, WEBP)</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <span class="small fw-semibold text-muted text-uppercase" style="letter-spacing: 0.04em;">Selected &amp; Captured Previews</span>
+                            <span class="spec-pill tabular-nums" id="enrollImageCount">0 images ready</span>
+                        </div>
+                        <div id="enrollPreviewGrid" class="preview-grid"></div>
+                        <div id="capturedInputsContainer"></div>
+                    </div>
+
+                    <div class="alert-privacy-dark p-3 small mb-3">
+                        <i class="bi bi-shield-lock-fill text-coral me-1"></i>
+                        <strong class="text-white">Privacy-by-Design:</strong> Images are converted into a 512-D ArcFace template, encrypted via <strong>Fernet (AES-128 + HMAC)</strong>, and raw enrollment photos are discarded immediately.
+                    </div>
+
+                    <div class="form-check mb-4">
+                        <input class="form-check-input" type="checkbox" value="true" id="consentGiven" name="consent_given" required>
+                        <label class="form-check-label small text-muted" for="consentGiven">
+                            <strong class="text-white">Informed Consent Confirmation:</strong> Participant has signed the Informed Consent Form, understands encryption &amp; retention, and may withdraw/delete data anytime. <span class="text-coral">*</span>
+                        </label>
+                        <div class="invalid-feedback">Participant consent confirmation is required before enrollment.</div>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary w-100 py-2">
+                        <i class="bi bi-check-circle me-1"></i>Complete Encrypted Enrollment
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-6">
+            <div class="card h-100 anim-support" style="--enter-delay: 75ms;">
+                <div class="card-header py-3 px-4 d-flex justify-content-between align-items-center">
+                    <h2 class="h5 fw-bold mb-0">
+                        <i class="bi bi-camera-video me-2 text-coral"></i>Live Webcam Capture
+                    </h2>
+                    <span class="spec-pill" id="webcamStatusBadge">Camera Idle</span>
+                </div>
+                <div class="card-body p-4 d-flex flex-column">
+                    <div class="webcam-container mb-3 flex-grow-1">
+                        <video id="webcamVideo" autoplay playsinline muted class="webcam-video d-none"></video>
+                        <div id="webcamPlaceholder" class="webcam-placeholder">
+                            <i class="bi bi-camera-video-off fs-1 mb-2 d-block"></i>
+                            <p class="mb-0 small">Click "Start Camera" to capture enrollment frames</p>
+                        </div>
+                    </div>
+                    <canvas id="webcamCanvas" class="d-none"></canvas>
+                    <canvas id="webcamThumbCanvas" class="d-none"></canvas>
+
+                    <div class="d-flex flex-wrap gap-2">
+                        <button type="button" id="startWebcamBtn" class="btn btn-outline-primary flex-grow-1">
+                            <i class="bi bi-play-circle me-1"></i>Start Camera
+                        </button>
+                        <button type="button" id="captureFrameBtn" class="btn btn-success flex-grow-1" disabled>
+                            <i class="bi bi-camera me-1"></i>Capture Frame
+                        </button>
+                        <button type="button" id="stopWebcamBtn" class="btn btn-outline-danger" disabled>
+                            <i class="bi bi-stop-circle me-1"></i>Stop
+                        </button>
+                    </div>
+                    <div id="webcamErrorAlert" class="alert alert-warning small mt-3 d-none mb-0"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</form>
+{% endblock %}

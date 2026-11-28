@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}FaceTrack Attendance{% endblock %}</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body class="d-flex flex-column min-vh-100">
+    <div class="ambient-backdrop" aria-hidden="true">
+        <div class="ambient-glow"></div>
+        <div class="ambient-glow-secondary"></div>
+    </div>
+
+    <div class="top-iridescent-bar"></div>
+
+    <nav class="navbar navbar-expand-lg navbar-dark app-navbar sticky-top">
+        <div class="container">
+            <a class="navbar-brand d-flex align-items-center gap-2 text-white" href="{{ url_for('main.dashboard') }}">
+                <span class="brand-mark"><i class="bi bi-person-bounding-box"></i></span>
+                <span class="navbar-brand-title fs-6">FaceTrack</span>
+            </a>
+            <button class="navbar-toggler border-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#mainNavbar" aria-controls="mainNavbar" aria-expanded="false" aria-label="Toggle navigation">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="mainNavbar">
+                <ul class="navbar-nav ms-auto mb-2 mb-lg-0 gap-lg-1">
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'main.dashboard' %}active{% endif %}" href="{{ url_for('main.dashboard') }}">
+                            <i class="bi bi-speedometer2 me-1"></i>Dashboard
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'main.enroll' %}active{% endif %}" href="{{ url_for('main.enroll') }}">
+                            <i class="bi bi-person-plus me-1"></i>Enroll
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'main.attendance' %}active{% endif %}" href="{{ url_for('main.attendance') }}">
+                            <i class="bi bi-calendar-check me-1"></i>Attendance
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'main.review' %}active{% endif %}" href="{{ url_for('main.review') }}">
+                            <i class="bi bi-shield-exclamation me-1"></i>Review
+                            {% if nav_flagged_count and nav_flagged_count > 0 %}
+                                <span class="badge rounded-pill ms-1" style="background: var(--accent-coral); color: #1c1c1c;">{{ nav_flagged_count }}</span>
+                            {% endif %}
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'main.students' %}active{% endif %}" href="{{ url_for('main.students') }}">
+                            <i class="bi bi-people me-1"></i>Students
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'main.access_logs' %}active{% endif %}" href="{{ url_for('main.access_logs') }}">
+                            <i class="bi bi-journal-text me-1"></i>Audit Logs
+                        </a>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <main class="container my-4 flex-grow-1">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                <div class="flash-container mb-3">
+                    {% for category, message in messages %}
+                        {% set alert_type = 'danger' if category == 'error' else category %}
+                        <div class="alert alert-{{ alert_type }} alert-dismissible fade show shadow-sm auto-dismiss-alert" role="alert">
+                            <div class="d-flex align-items-center gap-2">
+                                {% if alert_type == 'success' %}
+                                    <i class="bi bi-check-circle-fill"></i>
+                                {% elif alert_type == 'warning' %}
+                                    <i class="bi bi-exclamation-triangle-fill"></i>
+                                {% elif alert_type == 'danger' %}
+                                    <i class="bi bi-x-circle-fill"></i>
+                                {% else %}
+                                    <i class="bi bi-info-circle-fill"></i>
+                                {% endif %}
+                                <span>{{ message }}</span>
+                            </div>
+                            <button type="button" class="btn-close btn-close-white" data-bs-dismiss="alert" aria-label="Close"></button>
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endwith %}
+
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer class="app-footer py-3 mt-auto">
+        <div class="container d-flex flex-column flex-md-row justify-content-between align-items-center gap-2 text-muted small">
+            <div>
+                <i class="bi bi-shield-lock me-1 text-coral"></i>
+                <strong class="text-white">Privacy-by-Design:</strong> Facial templates are Fernet-encrypted locally, raw images are minimized, and students retain full consent withdrawal &amp; erasure rights.
+            </div>
+            <div class="text-nowrap text-uppercase fw-semibold" style="letter-spacing: 0.06em;">FaceTrack AI</div>
+        </div>
+    </footer>
+
+    {% block modals %}{% endblock %}
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
+    <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

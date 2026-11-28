@@ -1,0 +1,570 @@
+/* FaceTrack Attendance System — Frontend Interactivity & Motion Choreography */
+
+document.addEventListener("DOMContentLoaded", () => {
+    initAutoDismissAlerts();
+    initDeleteConfirmations();
+    initStudentSearchFilter();
+    initFileUploadDropZones();
+    initWebcamCapture();
+    initLiveAttendanceBurst();
+    initFormValidation();
+});
+
+/**
+ * Automatically dismiss flash alert banners after 6 seconds.
+ */
+function initAutoDismissAlerts() {
+    const alerts = document.querySelectorAll(".auto-dismiss-alert");
+    alerts.forEach((alertEl) => {
+        setTimeout(() => {
+            if (typeof bootstrap !== "undefined" && bootstrap.Alert) {
+                const instance = bootstrap.Alert.getOrCreateInstance(alertEl);
+                instance.close();
+            } else {
+                alertEl.remove();
+            }
+        }, 6000);
+    });
+}
+
+/**
+ * Attach Bootstrap modal confirmation to student deletion buttons & live table filter.
+ */
+function initDeleteConfirmations() {
+    const modalEl = document.getElementById("deleteStudentModal");
+    const modalNameEl = document.getElementById("modalStudentName");
+    const confirmForm = document.getElementById("confirmDeleteForm");
+    const buttons = document.querySelectorAll(".open-delete-modal-btn");
+
+    buttons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const url = btn.getAttribute("data-delete-url");
+            const studentName = btn.getAttribute("data-student-name") || "this student";
+            if (modalEl && confirmForm && modalNameEl && typeof bootstrap !== "undefined") {
+                const staleRoll = confirmForm.querySelector('input[name="roll_no"]');
+                if (staleRoll) staleRoll.remove();
+                modalNameEl.textContent = studentName;
+                confirmForm.setAttribute("action", url);
+                bootstrap.Modal.getOrCreateInstance(modalEl).show();
+            }
+        });
+    });
+
+    const rollForm = document.querySelector(".delete-by-roll-form");
+    if (rollForm) {
+        rollForm.addEventListener("submit", (event) => {
+            const rollInput = document.getElementById("deleteRollInput");
+            const rollVal = rollInput ? rollInput.value.trim() : "";
+            if (!rollVal) {
+                event.preventDefault();
+                return;
+            }
+            if (modalEl && confirmForm && modalNameEl && typeof bootstrap !== "undefined") {
+                event.preventDefault();
+                modalNameEl.textContent = `Roll No ${rollVal}`;
+                confirmForm.setAttribute("action", rollForm.getAttribute("action"));
+                let hiddenRoll = confirmForm.querySelector('input[name="roll_no"]');
+                if (!hiddenRoll) {
+                    hiddenRoll = document.createElement("input");
+                    hiddenRoll.type = "hidden";
+                    hiddenRoll.name = "roll_no";
+                    confirmForm.appendChild(hiddenRoll);
+                }
+                hiddenRoll.value = rollVal;
+                bootstrap.Modal.getOrCreateInstance(modalEl).show();
+            }
+        });
+    }
+}
+
+function initStudentSearchFilter() {
+    const searchInput = document.getElementById("studentSearchInput");
+    const rows = document.querySelectorAll(".student-row");
+    if (!searchInput || !rows.length) return;
+
+    searchInput.addEventListener("input", () => {
+        const q = searchInput.value.trim().toLowerCase();
+        rows.forEach((row) => {
+            const hay = row.getAttribute("data-search") || "";
+            row.style.display = hay.includes(q) ? "" : "none";
+        });
+    });
+}
+
+/**
+ * Handle file input image previews and drag-and-drop visual feedback.
+ */
+function initFileUploadDropZones() {
+    const fileInputs = document.querySelectorAll(".image-file-input");
+
+    fileInputs.forEach((input) => {
+        const dropZone = input.closest(".upload-drop-zone");
+        const previewSelector = input.getAttribute("data-preview-target");
+        const previewGrid = previewSelector ? document.querySelector(previewSelector) : null;
+
+        const renderFilePreviews = () => {
+            if (!previewGrid) return;
+            previewGrid.querySelectorAll(".preview-item[data-source='file']").forEach((el) => el.remove());
+
+            const files = Array.from(input.files || []);
+            files.forEach((file) => {
+                if (!file.type.startsWith("image/")) return;
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    const item = createPreviewCard(e.target.result, "File", "file");
+                    previewGrid.appendChild(item);
+                    updateEnrollCount();
+                };
+                reader.readAsDataURL(file);
+            });
+            updateEnrollCount();
+        };
+
+        input.addEventListener("change", renderFilePreviews);
+
+        if (dropZone) {
+            ["dragenter", "dragover"].forEach((evtName) => {
+                dropZone.addEventListener(evtName, (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    dropZone.classList.add("drag-over");
+                });
+            });
+
+            ["dragleave", "drop"].forEach((evtName) => {
+                dropZone.addEventListener(evtName, (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    dropZone.classList.remove("drag-over");
+                });
+            });
+
+            dropZone.addEventListener("drop", (e) => {
+                const droppedFiles = e.dataTransfer ? e.dataTransfer.files : null;
+                if (!droppedFiles || droppedFiles.length === 0) return;
+
+                const dt = new DataTransfer();
+                const isMultiple = input.hasAttribute("multiple");
+                if (isMultiple && input.files) {
+                    Array.from(input.files).forEach((f) => dt.items.add(f));
+                }
+                Array.from(droppedFiles).forEach((f, idx) => {
+                    if (f.type.startsWith("image/") && (isMultiple || idx === 0)) {
+                        dt.items.add(f);
+                    }
+                });
+                input.files = dt.files;
+                renderFilePreviews();
+            });
+        }
+    });
+}
+
+/**
+ * Initialize webcam access, live preview, and base64 frame capture for enrollment.
+ */
+function initWebcamCapture() {
+    const video = document.getElementById("webcamVideo");
+    const canvas = document.getElementById("webcamCanvas");
+    const thumbCanvas = document.getElementById("webcamThumbCanvas");
+    const placeholder = document.getElementById("webcamPlaceholder");
+    const statusBadge = document.getElementById("webcamStatusBadge");
+    const startBtn = document.getElementById("startWebcamBtn");
+    const captureBtn = document.getElementById("captureFrameBtn");
+    const stopBtn = document.getElementById("stopWebcamBtn");
+    const errorAlert = document.getElementById("webcamErrorAlert");
+    const previewGrid = document.getElementById("enrollPreviewGrid");
+    const capturedInputsContainer = document.getElementById("capturedInputsContainer");
+
+    if (!video || !canvas || !startBtn || !captureBtn || !stopBtn) {
+        return;
+    }
+
+    let mediaStream = null;
+    let captureSequence = 0;
+
+    const showWebcamError = (msg) => {
+        if (!errorAlert) return;
+        errorAlert.textContent = msg;
+        errorAlert.classList.remove("d-none");
+    };
+
+    const clearWebcamError = () => {
+        if (!errorAlert) return;
+        errorAlert.textContent = "";
+        errorAlert.classList.add("d-none");
+    };
+
+    const stopStream = () => {
+        if (mediaStream) {
+            mediaStream.getTracks().forEach((track) => track.stop());
+            mediaStream = null;
+        }
+        video.srcObject = null;
+        video.classList.add("d-none");
+        if (placeholder) placeholder.classList.remove("d-none");
+        captureBtn.disabled = true;
+        stopBtn.disabled = true;
+        startBtn.disabled = false;
+        if (statusBadge) {
+            statusBadge.textContent = "Camera Idle";
+            statusBadge.style.borderColor = "";
+            statusBadge.style.color = "";
+        }
+    };
+
+    startBtn.addEventListener("click", async () => {
+        clearWebcamError();
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            showWebcamError("Webcam API is not supported in this browser or requires HTTPS/localhost.");
+            return;
+        }
+        try {
+            mediaStream = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+                audio: false,
+            });
+            video.srcObject = mediaStream;
+            await video.play();
+            video.classList.remove("d-none");
+            if (placeholder) placeholder.classList.add("d-none");
+            captureBtn.disabled = false;
+            stopBtn.disabled = false;
+            startBtn.disabled = true;
+            if (statusBadge) {
+                statusBadge.textContent = "Camera Active";
+                statusBadge.style.borderColor = "rgba(91, 200, 112, 0.5)";
+                statusBadge.style.color = "#5bc870";
+            }
+        } catch (err) {
+            showWebcamError(`Unable to access webcam: ${err.message || "Permission denied"}`);
+            stopStream();
+        }
+    });
+
+    captureBtn.addEventListener("click", () => {
+        if (!mediaStream || video.readyState < 2) {
+            showWebcamError("Camera stream is not ready yet.");
+            return;
+        }
+        clearWebcamError();
+
+        const width = video.videoWidth || 640;
+        const height = video.videoHeight || 480;
+        canvas.width = width;
+        canvas.height = height;
+
+        const ctx = canvas.getContext("2d");
+        ctx.save();
+        ctx.translate(width, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(video, 0, 0, width, height);
+        ctx.restore();
+
+        const fullDataUrl = canvas.toDataURL("image/jpeg", 0.92);
+
+        let thumbDataUrl = fullDataUrl;
+        if (thumbCanvas) {
+            thumbCanvas.width = 160;
+            thumbCanvas.height = 120;
+            const tCtx = thumbCanvas.getContext("2d");
+            tCtx.drawImage(canvas, 0, 0, 160, 120);
+            thumbDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.8);
+        }
+
+        captureSequence += 1;
+        const captureId = `capture-${captureSequence}`;
+
+        if (capturedInputsContainer) {
+            const hiddenInput = document.createElement("input");
+            hiddenInput.type = "hidden";
+            hiddenInput.name = "captured_images";
+            hiddenInput.value = fullDataUrl;
+            hiddenInput.dataset.captureId = captureId;
+            capturedInputsContainer.appendChild(hiddenInput);
+        }
+
+        if (previewGrid) {
+            const card = createPreviewCard(thumbDataUrl, "Webcam", "webcam", () => {
+                if (capturedInputsContainer) {
+                    const targetInput = capturedInputsContainer.querySelector(
+                        `input[data-capture-id="${captureId}"]`
+                    );
+                    if (targetInput) targetInput.remove();
+                }
+                card.remove();
+                updateEnrollCount();
+            });
+            previewGrid.appendChild(card);
+        }
+
+        updateEnrollCount();
+    });
+
+    stopBtn.addEventListener("click", stopStream);
+    window.addEventListener("beforeunload", stopStream);
+}
+
+/**
+ * Initialize live multi-frame burst capture with scan-beam visual state indication.
+ */
+function initLiveAttendanceBurst() {
+    const video = document.getElementById("liveAttVideo");
+    const canvas = document.getElementById("liveAttCanvas");
+    const webcamBox = document.getElementById("liveWebcamBox");
+    const placeholder = document.getElementById("liveAttPlaceholder");
+    const statusBadge = document.getElementById("liveCamStatusBadge");
+    const startBtn = document.getElementById("startLiveCamBtn");
+    const verifyBtn = document.getElementById("verifyLiveBurstBtn");
+    const stopBtn = document.getElementById("stopLiveCamBtn");
+    const feedback = document.getElementById("liveCamFeedback");
+
+    if (!video || !canvas || !startBtn || !verifyBtn || !stopBtn) {
+        return;
+    }
+
+    let stream = null;
+
+    const stopLive = () => {
+        if (stream) {
+            stream.getTracks().forEach((t) => t.stop());
+            stream = null;
+        }
+        video.srcObject = null;
+        video.classList.add("d-none");
+        if (placeholder) placeholder.classList.remove("d-none");
+        if (webcamBox) webcamBox.classList.remove("is-scanning");
+        verifyBtn.disabled = true;
+        stopBtn.disabled = true;
+        startBtn.disabled = false;
+        if (statusBadge) {
+            statusBadge.textContent = "Camera Idle";
+            statusBadge.style.borderColor = "";
+            statusBadge.style.color = "";
+        }
+    };
+
+    startBtn.addEventListener("click", async () => {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            if (feedback) feedback.textContent = "Webcam API unavailable in this browser.";
+            return;
+        }
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+                audio: false,
+            });
+            video.srcObject = stream;
+            await video.play();
+            video.classList.remove("d-none");
+            if (placeholder) placeholder.classList.add("d-none");
+            verifyBtn.disabled = false;
+            stopBtn.disabled = false;
+            startBtn.disabled = true;
+            if (statusBadge) {
+                statusBadge.textContent = "Live Ready";
+                statusBadge.style.borderColor = "rgba(91, 200, 112, 0.5)";
+                statusBadge.style.color = "#5bc870";
+            }
+            if (feedback) feedback.textContent = "Camera ready. Click 'Scan & Verify' and blink naturally.";
+        } catch (err) {
+            if (feedback) feedback.textContent = `Camera error: ${err.message || "Permission denied"}`;
+            stopLive();
+        }
+    });
+
+    verifyBtn.addEventListener("click", async () => {
+        if (!stream || video.readyState < 2) return;
+        verifyBtn.disabled = true;
+        if (webcamBox) webcamBox.classList.add("is-scanning");
+
+        const frames = [];
+        const width = video.videoWidth || 640;
+        const height = video.videoHeight || 480;
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+
+        if (feedback) feedback.textContent = "Capturing 12 frames (~1.4s) — please blink once now...";
+
+        const totalFrames = 12;
+        for (let i = 0; i < totalFrames; i++) {
+            ctx.save();
+            ctx.translate(width, 0);
+            ctx.scale(-1, 1);
+            ctx.drawImage(video, 0, 0, width, height);
+            ctx.restore();
+            frames.push(canvas.toDataURL("image/jpeg", 0.85));
+            if (feedback) feedback.textContent = `Scanning (${i + 1}/${totalFrames}) — blink naturally...`;
+            if (i < totalFrames - 1) {
+                await new Promise((r) => setTimeout(r, 120));
+            }
+        }
+
+        if (feedback) feedback.textContent = "Running ArcFace + LBP Texture + Blink EAR analysis...";
+
+        try {
+            const course = document.getElementById("liveCourse")?.value || "";
+            const strategy = document.getElementById("liveStrategy")?.value || "combined";
+            const resp = await fetch("/api/attendance/live", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ course, liveness_strategy: strategy, frames }),
+            });
+            const data = await resp.json();
+            renderLiveScanResult(data);
+            if (feedback) {
+                feedback.textContent = data.success
+                    ? `Done in ${data.latency_ms} ms (${data.faces_detected} face(s) analyzed).`
+                    : (data.error || "Verification failed.");
+            }
+        } catch (err) {
+            if (feedback) feedback.textContent = `Request failed: ${err.message}`;
+        } finally {
+            if (webcamBox) webcamBox.classList.remove("is-scanning");
+            verifyBtn.disabled = false;
+        }
+    });
+
+    stopBtn.addEventListener("click", stopLive);
+    window.addEventListener("beforeunload", stopLive);
+}
+
+function renderLiveScanResult(data) {
+    const panel = document.getElementById("scanResultPanel");
+    const imgEl = document.getElementById("scanAnnotatedImg");
+    const badgeEl = document.getElementById("scanLatencyBadge");
+    const tbody = document.getElementById("scanFacesTableBody");
+    if (!panel || !tbody) return;
+
+    panel.classList.add("is-entering");
+    panel.classList.remove("d-none");
+    requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+            panel.classList.remove("is-entering");
+        });
+    });
+
+    if (imgEl && data.annotated_image) imgEl.src = data.annotated_image;
+    if (badgeEl) {
+        badgeEl.textContent = `${data.faces_detected || 0} face(s) • ${Math.round(data.latency_ms || 0)} ms`;
+    }
+
+    tbody.innerHTML = "";
+    (data.faces || []).forEach((face) => {
+        let statusHtml = `<span class="status-badge badge-absent">Unknown Rejected</span>`;
+        if (face.status === "present") {
+            statusHtml = `<span class="status-badge badge-present">Present</span>`;
+        } else if (face.status === "duplicate") {
+            statusHtml = `<span class="status-badge badge-present">Already Marked</span>`;
+        } else if (face.status === "flagged") {
+            statusHtml = `<span class="status-badge badge-flagged">Flagged</span>`;
+        }
+
+        const texStr = face.texture_score !== null && face.texture_score !== undefined
+            ? ` • tex: ${(face.texture_score * 100).toFixed(0)}%`
+            : "";
+        const blinkStr = face.blink_count !== null && face.blink_count !== undefined
+            ? ` • blinks: ${face.blink_count}`
+            : "";
+
+        const row = document.createElement("tr");
+        row.innerHTML = `
+            <td class="tabular-nums">${face.face_index}</td>
+            <td><div class="fw-semibold">${escapeHtml(face.name)}</div><small class="text-muted">${escapeHtml(face.roll_no)}</small></td>
+            <td class="tabular-nums">${(face.confidence * 100).toFixed(1)}%</td>
+            <td class="tabular-nums">${(face.liveness_score * 100).toFixed(1)}%<div class="small text-muted">${escapeHtml(face.liveness_method)}${texStr}${blinkStr}</div></td>
+            <td>${statusHtml}<div class="small text-muted mt-1">${escapeHtml(face.notes)}</div></td>
+        `;
+        tbody.appendChild(row);
+    });
+}
+
+function escapeHtml(str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+function createPreviewCard(src, label, sourceType, onRemove = null) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "preview-item";
+    wrapper.dataset.source = sourceType;
+
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = `${label} preview`;
+    wrapper.appendChild(img);
+
+    const tag = document.createElement("span");
+    tag.className = "preview-tag";
+    tag.textContent = label;
+    wrapper.appendChild(tag);
+
+    if (typeof onRemove === "function") {
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "preview-remove-btn";
+        removeBtn.title = "Remove captured image";
+        removeBtn.innerHTML = "&times;";
+        removeBtn.addEventListener("click", onRemove);
+        wrapper.appendChild(removeBtn);
+    }
+
+    return wrapper;
+}
+
+function updateEnrollCount() {
+    const countBadge = document.getElementById("enrollImageCount");
+    if (!countBadge) return;
+
+    const fileInput = document.getElementById("enrollImages");
+    const capturedContainer = document.getElementById("capturedInputsContainer");
+
+    const fileCount = fileInput && fileInput.files ? fileInput.files.length : 0;
+    const capturedCount = capturedContainer
+        ? capturedContainer.querySelectorAll('input[name="captured_images"]').length
+        : 0;
+    const total = fileCount + capturedCount;
+
+    countBadge.textContent = `${total} image${total === 1 ? "" : "s"} ready`;
+}
+
+function initFormValidation() {
+    const forms = document.querySelectorAll(".needs-validation");
+
+    forms.forEach((form) => {
+        form.addEventListener("submit", (event) => {
+            let valid = form.checkValidity();
+
+            if (form.getAttribute("data-require-image") === "true") {
+                const fileInput = form.querySelector('input[type="file"]');
+                const capturedInputs = form.querySelectorAll('input[name="captured_images"]');
+                const hasFiles = fileInput && fileInput.files && fileInput.files.length > 0;
+                const hasCaptures = capturedInputs && capturedInputs.length > 0;
+                if (!hasFiles && !hasCaptures) {
+                    valid = false;
+                    window.alert("Please upload at least one image or capture a webcam photo before submitting.");
+                }
+            }
+
+            if (form.getAttribute("data-require-single-image") === "true") {
+                const fileInput = form.querySelector('input[type="file"]');
+                const hasFile = fileInput && fileInput.files && fileInput.files.length > 0;
+                if (!hasFile) {
+                    valid = false;
+                    window.alert("Please select or drop an image to verify attendance.");
+                }
+            }
+
+            if (!valid) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+
+            form.classList.add("was-validated");
+        });
+    });
+}
