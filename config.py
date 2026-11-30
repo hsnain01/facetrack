@@ -6,8 +6,12 @@ import os
 class Config:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
     SECRET_KEY = os.environ.get("SECRET_KEY", "face-attendance-dev-key-2024")
-    HOST = os.environ.get("FLASK_HOST", "127.0.0.1")
-    PORT = int(os.environ.get("FLASK_PORT", "5001"))
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    ADMIN_USERNAME = os.environ.get("FACETRACK_ADMIN_USER", "admin")
+    ADMIN_PASSWORD = os.environ.get("FACETRACK_ADMIN_PASS", "admin123")
+    HOST = os.environ.get("FLASK_HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
+    PORT = int(os.environ.get("PORT", os.environ.get("FLASK_PORT", "5001")))
 
     # Storage paths
     DATABASE_PATH = os.path.join(BASE_DIR, "data", "attendance.db")

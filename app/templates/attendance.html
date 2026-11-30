@@ -1,28 +1,30 @@
 {% extends "base.html" %}
 
-{% block title %}Attendance — FaceTrack Attendance{% endblock %}
+{% block title %}{% if is_admin_view %}Attendance Management{% else %}Student Live Attendance{% endif %} — FaceTrack Attendance{% endblock %}
 
 {% block content %}
 <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-4 anim-lead">
     <div>
         <div class="text-coral small fw-bold text-uppercase mb-1" style="letter-spacing: 0.08em;">
-            <i class="bi bi-shield-check me-1"></i>Multi-Face Recognition + Dual PAD
+            <i class="bi bi-camera-video me-1"></i>{% if is_admin_view %}Live Biometric Check-In &amp; Records{% else %}Student Check-In Kiosk &bull; Live Camera Only{% endif %}
         </div>
-        <h1 class="mb-1">Attendance &amp; Verification</h1>
-        <p class="text-muted mb-0">Verify live webcam bursts (LBP+FFT Texture &amp; Eye-Blink EAR) or upload multi-face class photos.</p>
+        <h1 class="mb-1">{% if is_admin_view %}Attendance &amp; Verification{% else %}Mark Live Attendance{% endif %}</h1>
+        <p class="text-muted mb-0">Verify identity in real time using live webcam bursts (LBP+FFT Texture &amp; Eye-Blink EAR liveness).</p>
     </div>
-    <form action="{{ url_for('main.export_attendance') }}" method="POST" class="d-inline">
-        <input type="hidden" name="course" value="{{ selected_course }}">
-        <input type="hidden" name="date" value="{{ selected_date }}">
-        <button type="submit" class="btn btn-outline-success">
-            <i class="bi bi-file-earmark-spreadsheet me-1"></i>Export CSV
-        </button>
-    </form>
+    {% if is_admin_view %}
+        <form action="{{ url_for('main.export_attendance') }}" method="POST" class="d-inline">
+            <input type="hidden" name="course" value="{{ selected_course }}">
+            <input type="hidden" name="date" value="{{ selected_date }}">
+            <button type="submit" class="btn btn-outline-success">
+                <i class="bi bi-file-earmark-spreadsheet me-1"></i>Export CSV
+            </button>
+        </form>
+    {% endif %}
 </div>
 
 <div class="row g-4 mb-4">
-    <!-- Live Multi-Frame Webcam Attendance -->
-    <div class="col-lg-6" id="live-camera">
+    <!-- Live Multi-Frame Webcam Attendance (Camera Only — Photo Upload Disabled) -->
+    <div class="{% if is_admin_view %}col-lg-7{% else %}col-lg-8 mx-auto{% endif %}" id="live-camera">
         <div class="card h-100 anim-support" style="--enter-delay: 40ms;">
             <div class="card-header py-3 px-4 d-flex justify-content-between align-items-center">
                 <h2 class="h5 fw-bold mb-0">
@@ -55,7 +57,7 @@
                     <video id="liveAttVideo" autoplay playsinline muted class="webcam-video d-none"></video>
                     <div id="liveAttPlaceholder" class="webcam-placeholder">
                         <i class="bi bi-webcam fs-1 mb-2 d-block"></i>
-                        <p class="mb-0 small">Start camera to capture a 1.5s multi-frame burst for live recognition &amp; blink liveness</p>
+                        <p class="mb-0 small">Start camera to capture a live multi-frame burst for recognition &amp; blink liveness</p>
                     </div>
                 </div>
                 <canvas id="liveAttCanvas" class="d-none"></canvas>
@@ -76,62 +78,18 @@
         </div>
     </div>
 
-    <!-- Upload Image / Class Frame + Filter Records -->
-    <div class="col-lg-6 d-flex flex-column gap-4">
-        <div class="card anim-support" style="--enter-delay: 75ms;">
-            <div class="card-header py-3 px-4">
-                <h2 class="h5 fw-bold mb-0">
-                    <i class="bi bi-people-fill me-2 text-coral"></i>Upload Photo / Class Frame
-                </h2>
-            </div>
-            <div class="card-body p-4">
-                <form id="markAttendanceForm" action="{{ url_for('main.mark_attendance') }}" method="POST" enctype="multipart/form-data" class="needs-validation" novalidate data-require-single-image="true">
-                    <div class="row g-2 mb-3">
-                        <div class="col-md-7">
-                            <label for="markCourse" class="form-label small text-uppercase fw-bold text-muted mb-1">Course</label>
-                            <select class="form-select form-select-sm" id="markCourse" name="course" required>
-                                {% for course in courses %}
-                                    <option value="{{ course }}" {% if selected_course == course %}selected{% endif %}>{{ course }}</option>
-                                {% endfor %}
-                            </select>
-                        </div>
-                        <div class="col-md-5">
-                            <label for="uploadStrategy" class="form-label small text-uppercase fw-bold text-muted mb-1">Liveness Mode</label>
-                            <select class="form-select form-select-sm" id="uploadStrategy" name="liveness_strategy">
-                                <option value="combined" selected>Texture (LBP + FFT)</option>
-                                <option value="texture">Texture Only</option>
-                            </select>
-                        </div>
-                    </div>
-
-                    <div class="mb-3">
-                        <div class="upload-drop-zone" id="attendanceDropZone">
-                            <input type="file" class="form-control d-none image-file-input" id="attendanceImage" name="image" accept="image/*" data-preview-target="#attendancePreviewGrid">
-                            <label for="attendanceImage" class="upload-drop-label mb-0 py-3">
-                                <i class="bi bi-image fs-3 text-coral d-block mb-1"></i>
-                                <span class="fw-semibold d-block text-white">Drop single or multi-face classroom photo here</span>
-                                <span class="small text-muted">Detects all faces, prevents duplicates, rejects unknowns</span>
-                            </label>
-                        </div>
-                        <div id="attendancePreviewGrid" class="preview-grid mt-2"></div>
-                    </div>
-
-                    <button type="submit" class="btn btn-primary w-100">
-                        <i class="bi bi-shield-check me-1"></i>Detect Faces &amp; Mark Attendance
-                    </button>
-                </form>
-            </div>
-        </div>
-
-        <div class="card flex-grow-1 anim-support" style="--enter-delay: 100ms;">
+    {% if is_admin_view %}
+    <!-- Admin Filter Records -->
+    <div class="col-lg-5 d-flex flex-column gap-4">
+        <div class="card flex-grow-1 anim-support" style="--enter-delay: 75ms;">
             <div class="card-header py-3 px-4">
                 <h2 class="h5 fw-bold mb-0">
                     <i class="bi bi-funnel me-2 text-coral"></i>Filter Attendance Records
                 </h2>
             </div>
             <div class="card-body p-4">
-                <form action="{{ url_for('main.attendance') }}" method="GET" class="row g-2">
-                    <div class="col-md-6">
+                <form action="{{ url_for('main.attendance') }}" method="GET" class="row g-3">
+                    <div class="col-12">
                         <label for="filterCourse" class="form-label small text-uppercase fw-bold text-muted mb-1">Course</label>
                         <select class="form-select form-select-sm" id="filterCourse" name="course">
                             <option value="">All Courses</option>
@@ -140,21 +98,27 @@
                             {% endfor %}
                         </select>
                     </div>
-                    <div class="col-md-6">
+                    <div class="col-12">
                         <label for="filterDate" class="form-label small text-uppercase fw-bold text-muted mb-1">Date</label>
                         <input type="date" class="form-control form-control-sm" id="filterDate" name="date" value="{{ selected_date }}">
                     </div>
                     <div class="col-12 d-flex flex-wrap gap-2 pt-2">
                         <button type="submit" class="btn btn-sm btn-primary">
-                            <i class="bi bi-search me-1"></i>Apply
+                            <i class="bi bi-search me-1"></i>Apply Filter
                         </button>
                         <a href="{{ url_for('main.attendance') }}" class="btn btn-sm btn-outline-secondary">Reset</a>
                         <a href="{{ url_for('main.attendance', date=today) }}" class="btn btn-sm btn-outline-info">Today Only</a>
                     </div>
                 </form>
+                <hr class="border-secondary my-4">
+                <div class="small text-muted">
+                    <i class="bi bi-shield-lock text-coral me-1"></i>
+                    Live camera capture is strictly enforced for attendance marking; static photo uploads are disabled to prevent spoofing.
+                </div>
             </div>
         </div>
     </div>
+    {% endif %}
 </div>
 
 <!-- Live / Last Scan Annotated Result Panel -->
@@ -221,6 +185,7 @@
     </div>
 </div>
 
+{% if is_admin_view %}
 <div id="attendanceLogCard" class="card anim-panel" style="--enter-delay: 120ms;">
     <div class="card-header py-3 px-4 d-flex justify-content-between align-items-center">
         <h2 class="h5 fw-bold mb-0">Attendance Log</h2>
@@ -294,4 +259,5 @@
         {% endif %}
     </div>
 </div>
+{% endif %}
 {% endblock %}

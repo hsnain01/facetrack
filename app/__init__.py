@@ -6,7 +6,7 @@ import logging
 import os
 from typing import Any, Mapping, Optional
 
-from flask import Flask
+from flask import Flask, session
 
 from app.services import AttendancePipeline
 from config import Config
@@ -127,7 +127,13 @@ def create_app(config: Optional[Any] = None) -> Flask:
 
     @app.context_processor
     def inject_nav_counts() -> dict[str, Any]:
-        stats = app.db.get_stats()
-        return {"nav_flagged_count": stats["flagged_count"]}
+        is_admin = bool(session.get("is_admin", False))
+        admin_user = str(session.get("admin_user", "")) if is_admin else ""
+        nav_flagged_count = app.db.get_stats()["flagged_count"] if is_admin else 0
+        return {
+            "is_admin": is_admin,
+            "admin_user": admin_user,
+            "nav_flagged_count": nav_flagged_count,
+        }
 
     return app

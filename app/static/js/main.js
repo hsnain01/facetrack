@@ -4,6 +4,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initAutoDismissAlerts();
     initDeleteConfirmations();
     initStudentSearchFilter();
+    initAuditLogFilter();
     initFileUploadDropZones();
     initWebcamCapture();
     initLiveAttendanceBurst();
@@ -89,6 +90,35 @@ function initStudentSearchFilter() {
             row.style.display = hay.includes(q) ? "" : "none";
         });
     });
+}
+
+function initAuditLogFilter() {
+    const searchInput = document.getElementById("logSearchInput");
+    const actionSelect = document.getElementById("logActionFilter");
+    const countBadge = document.getElementById("auditLogCountBadge");
+    const rows = document.querySelectorAll(".audit-log-row");
+    if ((!searchInput && !actionSelect) || !rows.length) return;
+
+    const applyFilters = () => {
+        const q = searchInput ? searchInput.value.trim().toLowerCase() : "";
+        const act = actionSelect ? actionSelect.value.trim() : "";
+        let visible = 0;
+        rows.forEach((row) => {
+            const rowAction = row.getAttribute("data-action") || "";
+            const hay = row.getAttribute("data-search") || "";
+            const matchesAction = !act || rowAction === act;
+            const matchesText = !q || hay.includes(q);
+            const show = matchesAction && matchesText;
+            row.style.display = show ? "" : "none";
+            if (show) visible += 1;
+        });
+        if (countBadge) {
+            countBadge.textContent = `${visible} Event(s)`;
+        }
+    };
+
+    if (searchInput) searchInput.addEventListener("input", applyFilters);
+    if (actionSelect) actionSelect.addEventListener("change", applyFilters);
 }
 
 /**
@@ -448,7 +478,7 @@ function initLiveAttendanceBurst() {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             setLiveFeedback(
                 feedback,
-                "Webcam API unavailable here. Open this URL in Chrome/Safari over HTTPS, or use 'Upload Photo / Class Frame' on the right.",
+                "Webcam API unavailable here. Open this URL in Chrome/Safari over HTTPS or localhost and allow camera permission.",
                 "warning"
             );
             return;
@@ -475,7 +505,7 @@ function initLiveAttendanceBurst() {
         } catch (err) {
             setLiveFeedback(
                 feedback,
-                `Camera error (${err.message || "Permission denied"}). If using an embedded preview tab, open this link in Chrome/Safari or use 'Upload Photo / Class Frame'.`,
+                `Camera error (${err.message || "Permission denied"}). Open this link in Chrome/Safari and allow camera permissions.`,
                 "danger"
             );
             stopLive();
@@ -538,7 +568,7 @@ function initLiveAttendanceBurst() {
             }
         } catch (err) {
             const msg = err.name === "AbortError"
-                ? "Verification timed out over the connection. Try again or switch to Texture Only / Upload Photo."
+                ? "Verification timed out over the connection. Try again or switch to Texture Only mode."
                 : `Request failed: ${err.message}`;
             setLiveFeedback(feedback, msg, "danger");
         } finally {
@@ -672,15 +702,6 @@ function initFormValidation() {
                 if (!hasFiles && !hasCaptures) {
                     valid = false;
                     window.alert("Please upload at least one image or capture a webcam photo before submitting.");
-                }
-            }
-
-            if (form.getAttribute("data-require-single-image") === "true") {
-                const fileInput = form.querySelector('input[type="file"]');
-                const hasFile = fileInput && fileInput.files && fileInput.files.length > 0;
-                if (!hasFile) {
-                    valid = false;
-                    window.alert("Please select or drop an image to verify attendance.");
                 }
             }
 

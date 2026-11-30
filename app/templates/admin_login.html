@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+
+{% block title %}Admin Login — FaceTrack Attendance{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center my-4">
+    <div class="col-md-6 col-lg-5">
+        <div class="card anim-lead">
+            <div class="card-header py-3 px-4 d-flex justify-content-between align-items-center">
+                <h1 class="h5 fw-bold mb-0">
+                    <i class="bi bi-shield-lock me-2 text-coral"></i>Instructor / Admin Sign In
+                </h1>
+                <span class="spec-pill">Protected</span>
+            </div>
+            <div class="card-body p-4">
+                <p class="text-muted small mb-4">
+                    Sign in as an instructor or administrator to manage student enrollment, flagged reviews, attendance logs, CSV exports, and audit records.
+                </p>
+                <form action="{{ url_for('main.admin_login') }}" method="POST" class="needs-validation" novalidate>
+                    <input type="hidden" name="next" value="{{ next_url }}">
+                    <div class="mb-3">
+                        <label for="adminUsername" class="form-label small text-uppercase fw-bold text-muted" style="letter-spacing: 0.05em;">Username</label>
+                        <input type="text" class="form-control" id="adminUsername" name="username" placeholder="admin" autocomplete="username" required autofocus>
+                        <div class="invalid-feedback">Please enter the admin username.</div>
+                    </div>
+                    <div class="mb-4">
+                        <label for="adminPassword" class="form-label small text-uppercase fw-bold text-muted" style="letter-spacing: 0.05em;">Password</label>
+                        <input type="password" class="form-control" id="adminPassword" name="password" placeholder="Enter admin password" autocomplete="current-password" required>
+                        <div class="invalid-feedback">Please enter the admin password.</div>
+                    </div>
+                    <button type="submit" class="btn btn-primary w-100 py-2 mb-3">
+                        <i class="bi bi-box-arrow-in-right me-1"></i>Sign In to Admin Panel
+                    </button>
+                    <a href="{{ url_for('main.attendance') }}" class="btn btn-outline-secondary w-100 btn-sm">
+                        <i class="bi bi-camera-video me-1"></i>Back to Student Live Check-In
+                    </a>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import csv
+import functools
+import hmac
 import io
 import os
 import re
@@ -19,12 +21,141 @@ from flask import (
     redirect,
     render_template,
     request,
+    session,
     url_for,
 )
 
 main = Blueprint("main", __name__)
 
 _DATA_URL_RE = re.compile(r"^data:image/([a-zA-Z0-9+.-]+);base64,(.+)$", re.DOTALL)
+_KV_DETAIL_RE = re.compile(r"(?:^|,\s*)([a-zA-Z0-9_]+)=([^,]+)")
+
+
+def _is_admin() -> bool:
+    return bool(session.get("is_admin", False))
+
+
+def _current_actor() -> str:
+    if _is_admin():
+        return str(session.get("admin_user") or "admin")
+    return "student"
+
+
+def _safe_next_url(target: str) -> str:
+    cleaned = (target or "").strip()
+    if cleaned.startswith("/") and not cleaned.startswith("//"):
+        return cleaned
+    return ""
+
+
+def admin_required(view_func):
+    """Restrict access to authenticated Admin (teacher/instructor) sessions."""
+
+    @functools.wraps(view_func)
+    def wrapped(*args, **kwargs):
+        if _is_admin():
+            return view_func(*args, **kwargs)
+        wants_json = (
+            request.path.startswith("/api/")
+            or request.method == "DELETE"
+            or request.is_json
+            or request.accept_mimetypes.best == "application/json"
+        )
+        if wants_json:
+            return jsonify({"success": False, "error": "Admin authentication required."}), 401
+        flash("Please sign in as Admin (Instructor) to access that section.", "warning")
+        next_target = _safe_next_url(request.full_path.rstrip("?"))
+        return redirect(url_for("main.admin_login", next=next_target))
+
+    return wrapped
+
+
+def _parse_audit_log_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Parse raw audit log text into structured columns for tabular rendering."""
+    action = str(entry.get("action") or "EVENT").strip()
+    details = str(entry.get("details") or "").strip()
+
+    kv: Dict[str, str] = {}
+    for key, val in _KV_DETAIL_RE.findall(details):
+        kv[key.strip()] = val.strip()
+
+    target_parts: List[str] = []
+    if kv.get("name"):
+        target_parts.append(kv["name"])
+    if kv.get("roll_no"):
+        roll_clean = kv["roll_no"].replace(" (GDPR erasure)", "").strip()
+        target_parts.append(f"Roll {roll_clean}")
+    if kv.get("student_id"):
+        target_parts.append(f"Student #{kv['student_id']}")
+    if kv.get("attendance_id"):
+        target_parts.append(f"Record #{kv['attendance_id']}")
+    if kv.get("user"):
+        target_parts.append(f"Admin: {kv['user']}")
+    target_display = " • ".join(target_parts) if target_parts else "—"
+
+    course_display = kv.get("course") or "—"
+
+    summary_parts: List[str] = []
+    if kv.get("status"):
+        summary_parts.append(f"status: {kv['status']}")
+    if kv.get("new_status"):
+        summary_parts.append(f"new status: {kv['new_status']}")
+    if kv.get("conf"):
+        try:
+            summary_parts.append(f"confidence: {float(kv['conf']) * 100:.1f}%")
+        except ValueError:
+            summary_parts.append(f"conf: {kv['conf']}")
+    if kv.get("best_sim"):
+        try:
+            summary_parts.append(f"best match: {float(kv['best_sim']) * 100:.1f}%")
+        except ValueError:
+            summary_parts.append(f"best_sim: {kv['best_sim']}")
+    if kv.get("live"):
+        try:
+            summary_parts.append(f"liveness: {float(kv['live']) * 100:.1f}%")
+        except ValueError:
+            summary_parts.append(f"live: {kv['live']}")
+    if kv.get("encrypted"):
+        summary_parts.append(f"encrypted: {kv['encrypted']}")
+    if kv.get("expires_at"):
+        summary_parts.append(f"expires: {kv['expires_at']}")
+    if kv.get("records") or kv.get("count"):
+        cnt = kv.get("records") or kv.get("count")
+        summary_parts.append(f"rows: {cnt}")
+    if kv.get("date"):
+        summary_parts.append(f"date: {kv['date']}")
+    if "GDPR erasure" in details:
+        summary_parts.append("GDPR erasure")
+
+    summary_display = " • ".join(summary_parts) if summary_parts else (details or "—")
+
+    if action in {"MARK_ATTENDANCE", "ENROLL_STUDENT", "APPROVE_ATTENDANCE", "ADMIN_LOGIN"}:
+        action_tone = "present"
+    elif action in {"FLAG_ATTENDANCE", "EXPORT_CSV", "EXPORT_AUDIT_LOGS", "RETENTION_CLEANUP"}:
+        action_tone = "flagged"
+    elif action in {
+        "UNKNOWN_REJECTED",
+        "DELETE_STUDENT",
+        "DELETE_ATTENDANCE",
+        "REJECT_ATTENDANCE",
+        "ADMIN_LOGIN_FAILED",
+        "UPLOAD_ATTENDANCE_BLOCKED",
+    }:
+        action_tone = "absent"
+    else:
+        action_tone = "neutral"
+
+    return {
+        "id": entry.get("id", ""),
+        "timestamp": entry.get("timestamp", ""),
+        "action": action,
+        "action_tone": action_tone,
+        "user_name": entry.get("user_name") or "system",
+        "target": target_display,
+        "course": course_display,
+        "summary": summary_display,
+        "details": details,
+    }
 
 
 def _allowed_filename(filename: str) -> bool:
@@ -72,9 +203,8 @@ def _snapshot_url_from_path(image_path: str) -> str:
     return ""
 
 
-@main.route("/", methods=["GET"])
-def dashboard():
-    """Render dashboard with today's statistics and last 20 attendance entries."""
+def _render_dashboard_page():
+    """Render Admin dashboard with today's statistics and last 20 attendance entries."""
     db, _, _ = _get_components()
     stats = db.get_stats()
     recent_attendance = db.get_attendance(limit=20)
@@ -100,7 +230,111 @@ def dashboard():
     )
 
 
+def _render_attendance_page():
+    """Render Student live check-in view or Admin attendance management view."""
+    db, _, _ = _get_components()
+    courses = _get_course_choices()
+    today = datetime.now().strftime("%Y-%m-%d")
+
+    if not _is_admin():
+        return render_template(
+            "attendance.html",
+            records=[],
+            courses=courses,
+            selected_course="",
+            selected_date="",
+            today=today,
+            last_result=None,
+            is_admin_view=False,
+        )
+
+    selected_course = request.args.get("course", "").strip()
+    selected_date = request.args.get("date", "").strip()
+    records = db.get_attendance(
+        course=selected_course or None,
+        date=selected_date or None,
+    )
+    return render_template(
+        "attendance.html",
+        records=records,
+        courses=courses,
+        selected_course=selected_course,
+        selected_date=selected_date,
+        today=today,
+        last_result=None,
+        is_admin_view=True,
+    )
+
+
+@main.route("/admin/login", methods=["GET", "POST"])
+def admin_login():
+    """Authenticate instructor/admin access to management pages."""
+    next_url = _safe_next_url(request.values.get("next", ""))
+    if _is_admin():
+        return redirect(next_url or url_for("main.dashboard"))
+
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        expected_user = str(current_app.config.get("ADMIN_USERNAME", "admin"))
+        expected_pass = str(current_app.config.get("ADMIN_PASSWORD", "admin123"))
+
+        valid_user = hmac.compare_digest(username.encode("utf-8"), expected_user.encode("utf-8"))
+        valid_pass = hmac.compare_digest(password.encode("utf-8"), expected_pass.encode("utf-8"))
+
+        db, _, _ = _get_components()
+        if valid_user and valid_pass:
+            session["is_admin"] = True
+            session["admin_user"] = expected_user
+            db.log_access(
+                action="ADMIN_LOGIN",
+                user=expected_user,
+                details=f"user={expected_user}",
+            )
+            flash("Signed in as Admin.", "success")
+            return redirect(next_url or url_for("main.dashboard"))
+
+        db.log_access(
+            action="ADMIN_LOGIN_FAILED",
+            user=username or "unknown",
+            details=f"user={username or 'unknown'}",
+        )
+        flash("Invalid admin username or password.", "danger")
+
+    return render_template("admin_login.html", next_url=next_url)
+
+
+@main.route("/admin/logout", methods=["POST"])
+def admin_logout():
+    """Sign out of Admin session and return to Student live check-in view."""
+    if _is_admin():
+        db, _, _ = _get_components()
+        actor = _current_actor()
+        db.log_access(action="ADMIN_LOGOUT", user=actor, details=f"user={actor}")
+    session.pop("is_admin", None)
+    session.pop("admin_user", None)
+    flash("Signed out of Admin session.", "info")
+    return redirect(url_for("main.attendance"))
+
+
+@main.route("/", methods=["GET"])
+def dashboard():
+    """Student view lands directly on Live Attendance; Admin lands on Dashboard."""
+    if not _is_admin():
+        return _render_attendance_page()
+    return _render_dashboard_page()
+
+
+@main.route("/admin", methods=["GET"])
+@main.route("/dashboard", methods=["GET"])
+@admin_required
+def admin_dashboard():
+    """Explicit Admin dashboard route."""
+    return _render_dashboard_page()
+
+
 @main.route("/enroll", methods=["GET", "POST"])
+@admin_required
 def enroll():
     """Render enrollment page (GET) or process student enrollment (POST)."""
     db, pipeline, _ = _get_components()
@@ -185,27 +419,8 @@ def enroll():
 
 @main.route("/attendance", methods=["GET"])
 def attendance():
-    """Render attendance marking (photo + live multi-frame camera) and records."""
-    db, _, _ = _get_components()
-    selected_course = request.args.get("course", "").strip()
-    selected_date = request.args.get("date", "").strip()
-
-    records = db.get_attendance(
-        course=selected_course or None,
-        date=selected_date or None,
-    )
-    courses = _get_course_choices()
-    today = datetime.now().strftime("%Y-%m-%d")
-
-    return render_template(
-        "attendance.html",
-        records=records,
-        courses=courses,
-        selected_course=selected_course,
-        selected_date=selected_date,
-        today=today,
-        last_result=None,
-    )
+    """Render live camera check-in (Student) or attendance + management view (Admin)."""
+    return _render_attendance_page()
 
 
 @main.route("/attendance/live", methods=["GET"])
@@ -216,67 +431,18 @@ def attendance_live():
 
 @main.route("/attendance/mark", methods=["POST"])
 def mark_attendance():
-    """Detect all faces in uploaded image, recognize each, verify liveness, and record attendance."""
-    db, pipeline, _ = _get_components()
-    courses = _get_course_choices()
-    course = request.form.get("course", "").strip() or (
-        courses[0] if courses else "CS101 - Intro to Computer Science"
+    """Photo upload attendance marking is disabled; only live webcam check-in is allowed."""
+    db, _, _ = _get_components()
+    db.log_access(
+        action="UPLOAD_ATTENDANCE_BLOCKED",
+        user=_current_actor(),
+        details="Photo upload rejected; live camera capture required",
     )
-    strategy = request.form.get("liveness_strategy", "combined").strip().lower()
-
-    frames_bytes: List[bytes] = []
-    uploaded_file = request.files.get("image")
-    if uploaded_file and uploaded_file.filename:
-        if not _allowed_filename(uploaded_file.filename):
-            flash("Invalid image format. Allowed: PNG, JPG, JPEG, WEBP, BMP.", "danger")
-            return redirect(url_for("main.attendance"))
-        raw = uploaded_file.read()
-        if raw:
-            frames_bytes.append(raw)
-    else:
-        for data_url in request.form.getlist("captured_image"):
-            if data_url and data_url.strip():
-                try:
-                    frames_bytes.append(_decode_base64_image(data_url))
-                except Exception:
-                    pass
-
-    if not frames_bytes:
-        flash("Please upload an image or capture frames to mark attendance.", "danger")
-        return redirect(url_for("main.attendance"))
-
-    result = pipeline.process_attendance_frames(
-        frames_bytes=frames_bytes,
-        course=course,
-        liveness_strategy=strategy,
-    )
-
-    if not result["success"]:
-        flash(result["error"] or "Failed to process image.", "danger")
-        return redirect(url_for("main.attendance"))
-
-    present_cnt = sum(1 for f in result["faces"] if f["status"] == "present")
-    dup_cnt = sum(1 for f in result["faces"] if f["status"] == "duplicate")
-    flag_cnt = sum(1 for f in result["faces"] if f["status"] == "flagged")
-    unk_cnt = sum(1 for f in result["faces"] if f["status"] == "rejected")
-
-    flash(
-        f"Processed {result['faces_detected']} face(s) in {result['latency_ms']:.0f} ms — "
-        f"Present: {present_cnt}, Already Marked: {dup_cnt}, Flagged: {flag_cnt}, Unknown Rejected: {unk_cnt}.",
-        "success" if (flag_cnt == 0 and unk_cnt == 0) else "warning",
-    )
-
-    records = db.get_attendance(course=course)
-    today = datetime.now().strftime("%Y-%m-%d")
-    return render_template(
-        "attendance.html",
-        records=records,
-        courses=courses,
-        selected_course=course,
-        selected_date="",
-        today=today,
-        last_result=result,
-    )
+    msg = "Uploading photos to mark attendance is disabled. Please use Live Webcam Check-In."
+    if request.is_json or request.accept_mimetypes.best == "application/json":
+        return jsonify({"success": False, "error": msg}), 403
+    flash(msg, "warning")
+    return redirect(url_for("main.attendance")), 403
 
 
 @main.route("/api/attendance/live", methods=["POST"])
@@ -312,6 +478,7 @@ def api_attendance_live():
 
 
 @main.route("/attendance/export", methods=["POST"])
+@admin_required
 def export_attendance():
     """Export filtered attendance records as a downloadable CSV file."""
     db, _, _ = _get_components()
@@ -363,6 +530,7 @@ def export_attendance():
 
     db.log_access(
         action="EXPORT_CSV",
+        user=_current_actor(),
         details=f"records={len(records)}, course={course or 'ALL'}, date={date or 'ALL'}",
     )
     suffix = date if date else datetime.now().strftime("%Y%m%d")
@@ -375,6 +543,7 @@ def export_attendance():
 
 
 @main.route("/review", methods=["GET"])
+@admin_required
 def review():
     """Render flagged attendance cases requiring manual confirmation or rejection."""
     db, _, _ = _get_components()
@@ -385,6 +554,7 @@ def review():
 
 
 @main.route("/review/update", methods=["POST"])
+@admin_required
 def update_review():
     """Confirm or reject a flagged attendance record."""
     db, _, _ = _get_components()
@@ -417,6 +587,7 @@ def update_review():
 
 
 @main.route("/students", methods=["GET"])
+@admin_required
 def students():
     """Render list of enrolled students."""
     db, _, _ = _get_components()
@@ -429,6 +600,7 @@ def students():
 
 
 @main.route("/students/delete/<int:student_id>", methods=["POST"])
+@admin_required
 def delete_student(student_id: int):
     """Delete an enrolled student and all associated biometric & attendance data."""
     _, _, enrollment = _get_components()
@@ -445,6 +617,7 @@ def delete_student(student_id: int):
 
 
 @main.route("/students/<int:student_id>", methods=["DELETE"])
+@admin_required
 def api_delete_student(student_id: int):
     """REST API endpoint to delete a student and purge all biometric data."""
     _, _, enrollment = _get_components()
@@ -455,6 +628,7 @@ def api_delete_student(student_id: int):
 
 
 @main.route("/students/delete-by-roll", methods=["POST"])
+@admin_required
 def delete_student_by_roll():
     """Delete all data for a student identified by Roll Number."""
     db, _, enrollment = _get_components()
@@ -477,6 +651,7 @@ def delete_student_by_roll():
 
 
 @main.route("/attendance/delete/<int:record_id>", methods=["POST"])
+@admin_required
 def delete_attendance_record(record_id: int):
     """Delete a single attendance record."""
     db, _, _ = _get_components()
@@ -488,6 +663,7 @@ def delete_attendance_record(record_id: int):
 
 
 @main.route("/students/cleanup", methods=["POST"])
+@admin_required
 def cleanup_expired_students():
     """Trigger retention policy cleanup manually."""
     db, _, enrollment = _get_components()
@@ -498,14 +674,54 @@ def cleanup_expired_students():
 
 
 @main.route("/logs", methods=["GET"])
+@admin_required
 def access_logs():
-    """Render privacy & security audit logs."""
+    """Render privacy & security audit logs in structured table form."""
     db, _, _ = _get_components()
-    logs = db.get_access_logs(limit=150)
-    return render_template("logs.html", logs=logs)
+    raw_logs = db.get_access_logs(limit=250)
+    parsed_logs = [_parse_audit_log_entry(entry) for entry in raw_logs]
+    action_types = sorted({entry["action"] for entry in parsed_logs})
+    return render_template("logs.html", logs=parsed_logs, action_types=action_types)
+
+
+@main.route("/logs/export", methods=["POST"])
+@admin_required
+def export_audit_logs():
+    """Export audit log entries as a structured CSV table."""
+    db, _, _ = _get_components()
+    raw_logs = db.get_access_logs(limit=500)
+    parsed_logs = [_parse_audit_log_entry(entry) for entry in raw_logs]
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["ID", "Timestamp", "Action", "Actor", "Student / Target", "Course", "Summary", "Raw Details"])
+    for row in parsed_logs:
+        writer.writerow([
+            row["id"],
+            row["timestamp"],
+            row["action"],
+            row["user_name"],
+            row["target"],
+            row["course"],
+            row["summary"],
+            row["details"],
+        ])
+
+    db.log_access(
+        action="EXPORT_AUDIT_LOGS",
+        user=_current_actor(),
+        details=f"records={len(parsed_logs)}",
+    )
+    filename = f"audit_logs_{datetime.now().strftime('%Y%m%d')}.csv"
+    return Response(
+        output.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
 
 
 @main.route("/api/stats", methods=["GET"])
+@admin_required
 def api_stats():
     """JSON endpoint returning dashboard summary statistics."""
     db, _, _ = _get_components()
