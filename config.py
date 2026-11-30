@@ -31,6 +31,7 @@ class Config:
     DETECTOR_BACKEND = os.environ.get("DETECTOR_BACKEND", "auto")  # 'auto', 'insightface', 'mediapipe', 'haar'
     RECOGNITION_THRESHOLD = float(os.environ.get("RECOGNITION_THRESHOLD", "0.45"))
     FLAG_THRESHOLD = float(os.environ.get("FLAG_THRESHOLD", "0.35"))
+    IDENTITY_MARGIN_THRESHOLD = float(os.environ.get("IDENTITY_MARGIN_THRESHOLD", "0.06"))
     FACE_DETECTION_CONFIDENCE = float(os.environ.get("FACE_DETECTION_CONFIDENCE", "0.60"))
 
     # Anti-spoofing / Liveness thresholds

@@ -49,6 +49,7 @@ cat > "$PLIST_PATH" <<EOF
 EOF
 
 launchctl bootout "gui/${UID_NUM}/${LABEL}" 2>/dev/null || true
+sleep 1
 launchctl bootstrap "gui/${UID_NUM}" "$PLIST_PATH"
 launchctl kickstart -k "gui/${UID_NUM}/${LABEL}"
 echo "Installed and started persistent service: ${LABEL} at http://127.0.0.1:5001"

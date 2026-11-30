@@ -54,6 +54,7 @@ class AttendancePipeline:
         accept_threshold: float = 0.45,
         flag_threshold: float = 0.35,
         liveness_threshold: float = 0.55,
+        min_margin: float = 0.06,
     ) -> None:
         self.db = db
         self.detector = detector
@@ -64,6 +65,7 @@ class AttendancePipeline:
         self.accept_threshold = float(accept_threshold)
         self.flag_threshold = float(flag_threshold)
         self.liveness_threshold = float(liveness_threshold)
+        self.min_margin = float(min_margin)
         os.makedirs(self.flagged_folder, exist_ok=True)
 
     def _save_flagged_crop(self, crop_bgr: np.ndarray) -> str:
@@ -173,7 +175,7 @@ class AttendancePipeline:
                 "success": False,
                 "error": "No faces detected in the frame. Ensure clear lighting and face visibility.",
                 "faces": [],
-                "annotated_image": encode_bgr_to_base64_jpeg(primary_frame),
+                "annotated_image": encode_bgr_to_base64_jpeg(primary_frame, quality=70),
                 "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
             }
 
@@ -200,6 +202,7 @@ class AttendancePipeline:
                 accept_threshold=self.accept_threshold,
                 flag_threshold=self.flag_threshold,
                 metric="cosine",
+                min_margin=self.min_margin,
             )
 
             # Liveness check: Texture on face crop + Blink EAR across frames_history (when >=2 frames)
@@ -225,6 +228,12 @@ class AttendancePipeline:
             reasons: List[str] = []
             if rec_decision == "reject":
                 reasons.append(f"Unknown face (similarity {confidence * 100:.1f}% < {self.flag_threshold * 100:.0f}%)")
+            elif rec.get("ambiguous"):
+                runner_up = rec.get("second_best_name") or "another student"
+                runner_score = float(rec.get("second_best_score") or 0.0) * 100.0
+                reasons.append(
+                    f"Ambiguous match ({student_name} {confidence * 100:.1f}% vs {runner_up} {runner_score:.1f}%)"
+                )
             elif rec_decision == "flag":
                 reasons.append(f"Low confidence ({confidence * 100:.1f}% in borderline range)")
 
@@ -332,7 +341,7 @@ class AttendancePipeline:
             "course": course,
             "faces_detected": len(face_results),
             "faces": face_results,
-            "annotated_image": encode_bgr_to_base64_jpeg(annotated_img),
+            "annotated_image": encode_bgr_to_base64_jpeg(annotated_img, quality=70),
             "latency_ms": total_ms,
             "frames_analyzed": len(frames_bgr),
         }

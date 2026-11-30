@@ -109,10 +109,12 @@ class FaceDetector:
             else:
                 self._init_haar_cascade()
                 self.backend = "haar"
-        else:  # auto: prefer MediaPipe when available, else InsightFace SCRFD, else Haar
-            if self._init_mediapipe_tasks() or self._init_mediapipe_legacy():
+        else:  # auto: prefer InsightFace SCRFD when shared app is loaded (5-pt kps for ArcFace norm_crop)
+            if self._insightface_app is not None:
+                self.backend = "insightface"
+                self._init_mediapipe_tasks() or self._init_mediapipe_legacy()
+            elif self._init_mediapipe_tasks() or self._init_mediapipe_legacy():
                 self.backend = "mediapipe"
-                # Also keep InsightFace SCRFD ready if supplied for crowded/multi-face fallback
             elif self._init_insightface():
                 self.backend = "insightface"
             else:
@@ -276,7 +278,13 @@ class FaceDetector:
 
         if self.backend == "insightface" and self._insightface_app is not None:
             try:
-                return self._detect_insightface(bgr_frame)
+                detections = self._detect_insightface(bgr_frame)
+                if not detections:
+                    if self._mp_tasks_detector is not None:
+                        detections = self._detect_mediapipe_tasks(bgr_frame)
+                    elif self._mp_detector is not None:
+                        detections = self._detect_mediapipe_legacy(bgr_frame)
+                return detections
             except Exception as exc:
                 logger.warning("InsightFace detection failed (%s); falling back to Haar.", exc)
                 if self._haar_cascade is None:
@@ -391,10 +399,23 @@ class FaceDetector:
         frame_h, frame_w = bgr_frame.shape[:2]
         det_model = getattr(self._insightface_app, "models", {}).get("detection")
         if det_model is not None and hasattr(det_model, "detect"):
-            bboxes, kpss = det_model.detect(bgr_frame, max_num=0, metric="default")
+            pad = 0
+            work_frame = bgr_frame
+            bboxes, kpss = det_model.detect(work_frame, max_num=0, metric="default")
+            if len(bboxes) == 0 and min(frame_h, frame_w) <= 220:
+                pad = max(48, min(frame_h, frame_w) // 2)
+                work_frame = cv2.copyMakeBorder(
+                    bgr_frame, pad, pad, pad, pad, borderType=cv2.BORDER_REPLICATE
+                )
+                bboxes, kpss = det_model.detect(work_frame, max_num=0, metric="default")
+
             detections: List[Detection] = []
             for idx in range(len(bboxes)):
                 x1, y1, x2, y2, score = bboxes[idx]
+                x1 -= pad
+                y1 -= pad
+                x2 -= pad
+                y2 -= pad
                 score_f = float(score)
                 if score_f < self.min_confidence:
                     continue
@@ -411,7 +432,10 @@ class FaceDetector:
                 landmarks: Dict[str, Point] = {}
                 kps = None
                 if kpss is not None and idx < len(kpss):
-                    kps = np.asarray(kpss[idx], dtype=np.float32)
+                    kps = np.asarray(kpss[idx], dtype=np.float32).copy()
+                    if pad > 0:
+                        kps[:, 0] -= float(pad)
+                        kps[:, 1] -= float(pad)
                     # SCRFD 5-point order: left_eye, right_eye, nose, mouth_left, mouth_right
                     names = ("left_eye", "right_eye", "nose_tip", "mouth_left", "mouth_right")
                     for name, pt in zip(names, kps):

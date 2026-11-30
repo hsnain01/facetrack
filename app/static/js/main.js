@@ -161,6 +161,115 @@ function initFileUploadDropZones() {
 }
 
 /**
+ * Wait briefly until the video element has decoded frame dimensions.
+ */
+async function waitForVideoFrame(video) {
+    if (video.readyState >= 2 && video.videoWidth > 0) return;
+    await new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            video.removeEventListener("loadedmetadata", finish);
+            video.removeEventListener("canplay", finish);
+            resolve();
+        };
+        video.addEventListener("loadedmetadata", finish, { once: true });
+        video.addEventListener("canplay", finish, { once: true });
+        setTimeout(finish, 1500);
+    });
+}
+
+/**
+ * Draw a horizontally mirrored, size-capped video frame onto canvas and encode as JPEG data URL.
+ */
+function captureScaledFrame(video, canvas, maxDim, quality) {
+    const srcW = video.videoWidth || 640;
+    const srcH = video.videoHeight || 480;
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const width = Math.max(160, Math.round(srcW * scale));
+    const height = Math.max(120, Math.round(srcH * scale));
+
+    if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+    }
+
+    const ctx = canvas.getContext("2d");
+    ctx.save();
+    ctx.translate(width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, 0, 0, width, height);
+    ctx.restore();
+    return canvas.toDataURL("image/jpeg", quality);
+}
+
+/**
+ * Update feedback text with subtle tone styling for live attendance actions.
+ */
+function setLiveFeedback(el, message, tone = "muted") {
+    if (!el) return;
+    const toneClass = {
+        muted: "small text-muted mt-2",
+        info: "alert alert-info py-2 px-3 small mt-2 mb-0",
+        success: "alert alert-success py-2 px-3 small mt-2 mb-0",
+        warning: "alert alert-warning py-2 px-3 small mt-2 mb-0",
+        danger: "alert alert-danger py-2 px-3 small mt-2 mb-0",
+    }[tone] || "small text-muted mt-2";
+    el.className = toneClass;
+    el.textContent = message;
+}
+
+/**
+ * Summarize scan outcomes into concise banner copy and tone.
+ */
+function formatScanSummary(data) {
+    const faces = data.faces || [];
+    if (!data.success || !faces.length) {
+        return { tone: "warning", text: data.error || "No faces detected in camera burst." };
+    }
+    const present = faces.filter((f) => f.status === "present");
+    const dup = faces.filter((f) => f.status === "duplicate");
+    const flagged = faces.filter((f) => f.status === "flagged");
+    const rejected = faces.filter((f) => f.status === "rejected");
+
+    const parts = [];
+    if (present.length) parts.push(`Marked Present: ${present.map((f) => f.name).join(", ")}`);
+    if (dup.length) parts.push(`Already Marked Today: ${dup.map((f) => f.name).join(", ")}`);
+    if (flagged.length) parts.push(`Flagged for Review: ${flagged.map((f) => f.name).join(", ")}`);
+    if (rejected.length) parts.push(`Unknown Rejected (${rejected.length})`);
+
+    let tone = "success";
+    if (flagged.length || rejected.length) tone = present.length ? "warning" : "warning";
+    else if (dup.length && !present.length) tone = "info";
+
+    return {
+        tone,
+        text: `${parts.join(" • ")} (${Math.round(data.latency_ms || 0)} ms)`,
+    };
+}
+
+/**
+ * Refresh the Attendance Log card in-place without stopping the live webcam stream.
+ */
+async function refreshAttendanceLogCard() {
+    const logCard = document.getElementById("attendanceLogCard");
+    if (!logCard) return;
+    try {
+        const resp = await fetch(window.location.href, { cache: "no-store" });
+        if (!resp.ok) return;
+        const html = await resp.text();
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const freshCard = doc.getElementById("attendanceLogCard");
+        if (freshCard) {
+            logCard.innerHTML = freshCard.innerHTML;
+        }
+    } catch (_) {
+        // Non-fatal: the Verification Result panel still displays the outcome.
+    }
+}
+
+/**
  * Initialize webcam access, live preview, and base64 frame capture for enrollment.
  */
 function initWebcamCapture() {
@@ -216,7 +325,7 @@ function initWebcamCapture() {
     startBtn.addEventListener("click", async () => {
         clearWebcamError();
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            showWebcamError("Webcam API is not supported in this browser or requires HTTPS/localhost.");
+            showWebcamError("Webcam API is unavailable here. Open this link in Chrome/Safari over HTTPS, or upload photos on the left.");
             return;
         }
         try {
@@ -225,9 +334,10 @@ function initWebcamCapture() {
                 audio: false,
             });
             video.srcObject = mediaStream;
-            await video.play();
             video.classList.remove("d-none");
             if (placeholder) placeholder.classList.add("d-none");
+            await video.play();
+            await waitForVideoFrame(video);
             captureBtn.disabled = false;
             stopBtn.disabled = false;
             startBtn.disabled = true;
@@ -237,7 +347,7 @@ function initWebcamCapture() {
                 statusBadge.style.color = "#5bc870";
             }
         } catch (err) {
-            showWebcamError(`Unable to access webcam: ${err.message || "Permission denied"}`);
+            showWebcamError(`Unable to access webcam (${err.message || "Permission denied"}). If using an embedded preview tab, open this URL in Chrome/Safari or upload photos on the left.`);
             stopStream();
         }
     });
@@ -249,19 +359,7 @@ function initWebcamCapture() {
         }
         clearWebcamError();
 
-        const width = video.videoWidth || 640;
-        const height = video.videoHeight || 480;
-        canvas.width = width;
-        canvas.height = height;
-
-        const ctx = canvas.getContext("2d");
-        ctx.save();
-        ctx.translate(width, 0);
-        ctx.scale(-1, 1);
-        ctx.drawImage(video, 0, 0, width, height);
-        ctx.restore();
-
-        const fullDataUrl = canvas.toDataURL("image/jpeg", 0.92);
+        const fullDataUrl = captureScaledFrame(video, canvas, 640, 0.82);
 
         let thumbDataUrl = fullDataUrl;
         if (thumbCanvas) {
@@ -269,7 +367,7 @@ function initWebcamCapture() {
             thumbCanvas.height = 120;
             const tCtx = thumbCanvas.getContext("2d");
             tCtx.drawImage(canvas, 0, 0, 160, 120);
-            thumbDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.8);
+            thumbDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.78);
         }
 
         captureSequence += 1;
@@ -324,6 +422,7 @@ function initLiveAttendanceBurst() {
     }
 
     let stream = null;
+    const defaultVerifyHtml = verifyBtn.innerHTML;
 
     const stopLive = () => {
         if (stream) {
@@ -335,6 +434,7 @@ function initLiveAttendanceBurst() {
         if (placeholder) placeholder.classList.remove("d-none");
         if (webcamBox) webcamBox.classList.remove("is-scanning");
         verifyBtn.disabled = true;
+        verifyBtn.innerHTML = defaultVerifyHtml;
         stopBtn.disabled = true;
         startBtn.disabled = false;
         if (statusBadge) {
@@ -346,7 +446,11 @@ function initLiveAttendanceBurst() {
 
     startBtn.addEventListener("click", async () => {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            if (feedback) feedback.textContent = "Webcam API unavailable in this browser.";
+            setLiveFeedback(
+                feedback,
+                "Webcam API unavailable here. Open this URL in Chrome/Safari over HTTPS, or use 'Upload Photo / Class Frame' on the right.",
+                "warning"
+            );
             return;
         }
         try {
@@ -355,9 +459,10 @@ function initLiveAttendanceBurst() {
                 audio: false,
             });
             video.srcObject = stream;
-            await video.play();
             video.classList.remove("d-none");
             if (placeholder) placeholder.classList.add("d-none");
+            await video.play();
+            await waitForVideoFrame(video);
             verifyBtn.disabled = false;
             stopBtn.disabled = false;
             startBtn.disabled = true;
@@ -366,42 +471,44 @@ function initLiveAttendanceBurst() {
                 statusBadge.style.borderColor = "rgba(91, 200, 112, 0.5)";
                 statusBadge.style.color = "#5bc870";
             }
-            if (feedback) feedback.textContent = "Camera ready. Click 'Scan & Verify' and blink naturally.";
+            setLiveFeedback(feedback, "Camera ready. Click 'Scan & Verify (Blink)' and blink naturally.", "info");
         } catch (err) {
-            if (feedback) feedback.textContent = `Camera error: ${err.message || "Permission denied"}`;
+            setLiveFeedback(
+                feedback,
+                `Camera error (${err.message || "Permission denied"}). If using an embedded preview tab, open this link in Chrome/Safari or use 'Upload Photo / Class Frame'.`,
+                "danger"
+            );
             stopLive();
         }
     });
 
     verifyBtn.addEventListener("click", async () => {
-        if (!stream || video.readyState < 2) return;
+        if (!stream || video.readyState < 2) {
+            setLiveFeedback(feedback, "Camera stream is not ready yet. Wait a second and try again.", "warning");
+            return;
+        }
         verifyBtn.disabled = true;
+        verifyBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>Scanning...';
         if (webcamBox) webcamBox.classList.add("is-scanning");
 
         const frames = [];
-        const width = video.videoWidth || 640;
-        const height = video.videoHeight || 480;
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
+        const totalFrames = 8;
+        setLiveFeedback(feedback, "Capturing 8 frames (~1.0s) — please blink once now...", "info");
 
-        if (feedback) feedback.textContent = "Capturing 12 frames (~1.4s) — please blink once now...";
-
-        const totalFrames = 12;
         for (let i = 0; i < totalFrames; i++) {
-            ctx.save();
-            ctx.translate(width, 0);
-            ctx.scale(-1, 1);
-            ctx.drawImage(video, 0, 0, width, height);
-            ctx.restore();
-            frames.push(canvas.toDataURL("image/jpeg", 0.85));
-            if (feedback) feedback.textContent = `Scanning (${i + 1}/${totalFrames}) — blink naturally...`;
+            const isPrimary = i === totalFrames - 1;
+            frames.push(captureScaledFrame(video, canvas, isPrimary ? 640 : 360, isPrimary ? 0.82 : 0.58));
+            setLiveFeedback(feedback, `Scanning (${i + 1}/${totalFrames}) — blink naturally...`, "info");
             if (i < totalFrames - 1) {
-                await new Promise((r) => setTimeout(r, 120));
+                await new Promise((r) => setTimeout(r, 140));
             }
         }
 
-        if (feedback) feedback.textContent = "Running ArcFace + LBP Texture + Blink EAR analysis...";
+        verifyBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>Verifying...';
+        setLiveFeedback(feedback, "Verifying identity & anti-spoofing liveness...", "info");
+
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 45000);
 
         try {
             const course = document.getElementById("liveCourse")?.value || "";
@@ -410,19 +517,35 @@ function initLiveAttendanceBurst() {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ course, liveness_strategy: strategy, frames }),
+                signal: controller.signal,
             });
-            const data = await resp.json();
+            const rawText = await resp.text();
+            let data = null;
+            try {
+                data = JSON.parse(rawText);
+            } catch (_) {
+                throw new Error(`Server returned HTTP ${resp.status} (non-JSON response).`);
+            }
+            if (!resp.ok && (!data || data.success === undefined)) {
+                throw new Error((data && data.error) || `Server returned HTTP ${resp.status}`);
+            }
+
             renderLiveScanResult(data);
-            if (feedback) {
-                feedback.textContent = data.success
-                    ? `Done in ${data.latency_ms} ms (${data.faces_detected} face(s) analyzed).`
-                    : (data.error || "Verification failed.");
+            const summary = formatScanSummary(data);
+            setLiveFeedback(feedback, summary.text, summary.tone);
+            if ((data.faces || []).some((f) => f.status === "present" || f.status === "flagged")) {
+                await refreshAttendanceLogCard();
             }
         } catch (err) {
-            if (feedback) feedback.textContent = `Request failed: ${err.message}`;
+            const msg = err.name === "AbortError"
+                ? "Verification timed out over the connection. Try again or switch to Texture Only / Upload Photo."
+                : `Request failed: ${err.message}`;
+            setLiveFeedback(feedback, msg, "danger");
         } finally {
+            clearTimeout(timeoutId);
             if (webcamBox) webcamBox.classList.remove("is-scanning");
-            verifyBtn.disabled = false;
+            verifyBtn.innerHTML = defaultVerifyHtml;
+            verifyBtn.disabled = !stream;
         }
     });
 
@@ -478,6 +601,8 @@ function renderLiveScanResult(data) {
         `;
         tbody.appendChild(row);
     });
+
+    panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function escapeHtml(str) {

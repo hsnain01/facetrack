@@ -104,6 +104,7 @@ def create_app(config: Optional[Any] = None) -> Flask:
         accept_threshold=float(app.config.get("RECOGNITION_THRESHOLD", 0.45)),
         flag_threshold=float(app.config.get("FLAG_THRESHOLD", 0.35)),
         liveness_threshold=float(app.config.get("LIVENESS_THRESHOLD", 0.55)),
+        min_margin=float(app.config.get("IDENTITY_MARGIN_THRESHOLD", 0.06)),
     )
 
     app.config["ENCRYPTION_KEY"] = encryption_key

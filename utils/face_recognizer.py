@@ -356,10 +356,12 @@ class FaceRecognizer:
         accept_threshold: float = 0.45,
         flag_threshold: float = 0.35,
         metric: str = "cosine",
+        min_margin: float = 0.0,
     ) -> Dict[str, Any]:
         """Three-zone open-set recognition: Accept / Flag / Reject Unknown.
 
         - ``score >= accept_threshold`` -> ``decision="accept"``, ``matched=True``
+          (downgraded to ``"flag"`` if ``min_margin > 0`` and runner-up is closer than ``min_margin``)
         - ``flag_threshold <= score < accept_threshold`` -> ``decision="flag"``, ``flagged=True``
         - ``score < flag_threshold`` -> ``decision="reject"``, ``name="Unknown"``, ``student_id=None``
           (strictly refuses to guess an identity for unknown persons).
@@ -367,12 +369,16 @@ class FaceRecognizer:
         empty_res = {
             "matched": False,
             "flagged": False,
+            "ambiguous": False,
             "decision": "reject",
             "student_id": None,
             "name": "Unknown",
             "roll_no": "N/A",
             "confidence": 0.0,
             "raw_score": 0.0,
+            "second_best_name": "",
+            "second_best_score": 0.0,
+            "margin": 1.0,
         }
         if embedding is None or not database:
             return empty_res
@@ -385,9 +391,13 @@ class FaceRecognizer:
         best_roll = "N/A"
         best_id: Optional[Any] = None
         best_score = float("-inf")
+        second_name = ""
+        second_score = float("-inf")
+        candidates_compared = 0
 
         for student_id, entry in database.items():
             name, roll_no, ref_embeddings = self._unpack_database_entry(student_id, entry)
+            student_best = float("-inf")
             for ref_emb in ref_embeddings:
                 try:
                     score = self.compare_embeddings(query, ref_emb, metric=metric)
@@ -398,51 +408,91 @@ class FaceRecognizer:
                         exc,
                     )
                     continue
+                if score > student_best:
+                    student_best = score
 
-                if score > best_score:
-                    best_score = score
-                    best_id = student_id
-                    best_name = name
-                    best_roll = roll_no
+            if student_best == float("-inf"):
+                continue
+
+            candidates_compared += 1
+            if student_best > best_score:
+                second_score = best_score
+                second_name = best_name
+                best_score = student_best
+                best_id = student_id
+                best_name = name
+                best_roll = roll_no
+            elif student_best > second_score:
+                second_score = student_best
+                second_name = name
 
         if best_id is None or best_score == float("-inf"):
             return empty_res
 
         clamped_conf = float(np.clip(best_score, 0.0, 1.0))
+        clamped_second = float(np.clip(second_score, 0.0, 1.0)) if second_score != float("-inf") else 0.0
+        margin = float(best_score - second_score) if candidates_compared >= 2 and second_score != float("-inf") else 1.0
 
         if best_score >= accept_threshold:
+            if min_margin > 0.0 and candidates_compared >= 2 and margin < min_margin:
+                return {
+                    "matched": False,
+                    "flagged": True,
+                    "ambiguous": True,
+                    "decision": "flag",
+                    "student_id": best_id,
+                    "name": best_name,
+                    "roll_no": best_roll,
+                    "confidence": round(clamped_conf, 4),
+                    "raw_score": round(float(best_score), 4),
+                    "second_best_name": second_name,
+                    "second_best_score": round(clamped_second, 4),
+                    "margin": round(margin, 4),
+                }
             return {
                 "matched": True,
                 "flagged": False,
+                "ambiguous": False,
                 "decision": "accept",
                 "student_id": best_id,
                 "name": best_name,
                 "roll_no": best_roll,
                 "confidence": round(clamped_conf, 4),
                 "raw_score": round(float(best_score), 4),
+                "second_best_name": second_name,
+                "second_best_score": round(clamped_second, 4),
+                "margin": round(margin, 4),
             }
 
         if best_score >= flag_threshold:
             return {
                 "matched": False,
                 "flagged": True,
+                "ambiguous": False,
                 "decision": "flag",
                 "student_id": best_id,
                 "name": best_name,
                 "roll_no": best_roll,
                 "confidence": round(clamped_conf, 4),
                 "raw_score": round(float(best_score), 4),
+                "second_best_name": second_name,
+                "second_best_score": round(clamped_second, 4),
+                "margin": round(margin, 4),
             }
 
         return {
             "matched": False,
             "flagged": False,
+            "ambiguous": False,
             "decision": "reject",
             "student_id": None,
             "name": "Unknown",
             "roll_no": "N/A",
             "confidence": round(clamped_conf, 4),
             "raw_score": round(float(best_score), 4),
+            "second_best_name": second_name,
+            "second_best_score": round(clamped_second, 4),
+            "margin": round(margin, 4),
         }
 
     def load_database(self, db_path: Union[str, os.PathLike[str]]) -> EmbeddingDatabase:
