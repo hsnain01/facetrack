@@ -10,13 +10,36 @@ import sqlite3
 import threading
 from datetime import date as date_type
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
 
 from utils.crypto import decrypt_embedding, encrypt_embedding
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_course_list(
+    courses: Optional[Sequence[str]] = None,
+    primary_course: Optional[str] = None,
+) -> List[str]:
+    """Return trimmed, case-insensitively deduplicated course names preserving order."""
+    merged: List[str] = []
+    seen: set[str] = set()
+    candidates: List[str] = []
+    if courses:
+        candidates.extend(str(c) for c in courses if c is not None)
+    if primary_course is not None:
+        candidates.append(str(primary_course))
+    for item in candidates:
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(cleaned)
+    return merged
 
 
 def init_db(db_path: str) -> "AttendanceDB":
@@ -103,6 +126,13 @@ class AttendanceDB:
                     image_hash TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
+
+                CREATE TABLE IF NOT EXISTS student_courses (
+                    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    course TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (student_id, course)
+                );
                 """
             )
             # Ensure newer columns exist if upgrading an older DB file
@@ -135,6 +165,19 @@ class AttendanceDB:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_attendance_date ON attendance(date);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_attendance_course ON attendance(course);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_attendance_flagged ON attendance(flagged);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_student_courses_course ON student_courses(course);")
+            # Backfill legacy single-course enrollments into student_courses without overwriting edited records
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO student_courses (student_id, course)
+                SELECT s.id, TRIM(s.course)
+                FROM students s
+                WHERE TRIM(COALESCE(s.course, '')) != ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM student_courses sc WHERE sc.student_id = s.id
+                  )
+                """
+            )
             conn.commit()
 
     @staticmethod
@@ -157,15 +200,45 @@ class AttendanceDB:
         return str(value).strip()[:10]
 
     @staticmethod
-    def _row_to_student_dict(row: sqlite3.Row) -> Dict[str, Any]:
+    def _row_to_student_dict(
+        row: sqlite3.Row, enrolled_courses: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
         data = dict(row)
         data["is_active"] = bool(data.get("is_active", 1))
         data["consent_given"] = bool(data.get("consent_given", 1))
+        courses = normalize_course_list(
+            courses=enrolled_courses,
+            primary_course=data.get("course"),
+        )
+        data["courses"] = courses
+        data["course"] = courses[0] if courses else str(data.get("course") or "")
         try:
             data["image_paths"] = json.loads(data.get("image_paths") or "[]")
         except (json.JSONDecodeError, TypeError):
             data["image_paths"] = []
         return data
+
+    def _get_student_courses_map(self) -> Dict[int, List[str]]:
+        """Return {student_id: [course, ...]} from student_courses ordered by assignment."""
+        with self._lock:
+            rows = (
+                self._get_conn()
+                .execute(
+                    """
+                    SELECT student_id, course
+                    FROM student_courses
+                    ORDER BY created_at ASC, course ASC
+                    """
+                )
+                .fetchall()
+            )
+        course_map: Dict[int, List[str]] = {}
+        for row in rows:
+            sid = int(row["student_id"])
+            course_name = str(row["course"] or "").strip()
+            if course_name:
+                course_map.setdefault(sid, []).append(course_name)
+        return course_map
 
     @staticmethod
     def _row_to_attendance_dict(row: sqlite3.Row) -> Dict[str, Any]:
@@ -188,11 +261,17 @@ class AttendanceDB:
         embedding: Optional[np.ndarray] = None,
         encryption_key: Optional[Union[bytes, str]] = None,
         course: str = "CS101 - Intro to Computer Science",
+        courses: Optional[Sequence[str]] = None,
         image_paths: Optional[List[str]] = None,
         consent_given: bool = True,
         retention_days: Optional[int] = None,
     ) -> int:
-        """Insert a new student with an encrypted embedding and retention expiry."""
+        """Insert a new student with an encrypted embedding, enrolled courses, and expiry."""
+        enrolled_courses = normalize_course_list(courses=courses, primary_course=course)
+        if not enrolled_courses:
+            raise ValueError("At least one enrolled course is required.")
+        primary_course = enrolled_courses[0]
+
         now = datetime.now()
         days = int(retention_days if retention_days is not None else self.retention_days)
         expires_at = (now + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
@@ -220,7 +299,7 @@ class AttendanceDB:
                 (
                     name.strip(),
                     roll_no.strip(),
-                    course.strip(),
+                    primary_course,
                     enrolled_at,
                     expires_at,
                     embedding_path,
@@ -229,18 +308,63 @@ class AttendanceDB:
                     1 if consent_given else 0,
                 ),
             )
-            conn.commit()
             student_id = int(cursor.lastrowid)
+            conn.executemany(
+                "INSERT OR IGNORE INTO student_courses (student_id, course) VALUES (?, ?)",
+                [(student_id, c) for c in enrolled_courses],
+            )
+            conn.commit()
             self.log_access(
                 action="ENROLL_STUDENT",
-                details=f"student_id={student_id}, roll_no={roll_no.strip()}, encrypted={embedding_blob is not None or bool(embedding_path)}, expires_at={expires_at}",
+                details=(
+                    f"student_id={student_id}, roll_no={roll_no.strip()}, "
+                    f"course={primary_course}, courses={' | '.join(enrolled_courses)}, "
+                    f"encrypted={embedding_blob is not None or bool(embedding_path)}, expires_at={expires_at}"
+                ),
             )
             return student_id
 
+    def update_student_courses(
+        self, student_id: int, courses: Sequence[str]
+    ) -> Optional[Dict[str, Any]]:
+        """Replace a student's enrolled courses list and keep primary course synced."""
+        normalized_courses = normalize_course_list(courses=courses)
+        if not normalized_courses:
+            raise ValueError("At least one enrolled course is required.")
+
+        with self._lock:
+            existing = self.get_student(student_id)
+            if existing is None:
+                return None
+
+            conn = self._get_conn()
+            conn.execute("DELETE FROM student_courses WHERE student_id = ?", (student_id,))
+            conn.executemany(
+                "INSERT OR IGNORE INTO student_courses (student_id, course) VALUES (?, ?)",
+                [(student_id, c) for c in normalized_courses],
+            )
+            conn.execute(
+                "UPDATE students SET course = ? WHERE id = ?",
+                (normalized_courses[0], student_id),
+            )
+            conn.commit()
+
+        self.log_access(
+            action="UPDATE_STUDENT_COURSES",
+            details=(
+                f"student_id={student_id}, name={existing['name']}, roll_no={existing['roll_no']}, "
+                f"course={normalized_courses[0]}, courses={' | '.join(normalized_courses)}"
+            ),
+        )
+        return self.get_student(student_id)
+
     def get_all_student_embeddings(
-        self, encryption_key: Optional[Union[bytes, str]] = None
+        self,
+        encryption_key: Optional[Union[bytes, str]] = None,
+        course: Optional[str] = None,
     ) -> Dict[int, Dict[str, Any]]:
-        """Decrypt and return all active student embeddings keyed by student_id."""
+        """Decrypt and return active student embeddings, optionally filtered to one course."""
+        course_filter = str(course or "").strip().lower()
         with self._lock:
             rows = (
                 self._get_conn()
@@ -253,10 +377,18 @@ class AttendanceDB:
                 )
                 .fetchall()
             )
+            course_map = self._get_student_courses_map()
 
         gallery: Dict[int, Dict[str, Any]] = {}
         for row in rows:
             sid = int(row["id"])
+            enrolled_courses = normalize_course_list(
+                courses=course_map.get(sid),
+                primary_course=row["course"],
+            )
+            if course_filter and not any(c.lower() == course_filter for c in enrolled_courses):
+                continue
+
             emb: Optional[np.ndarray] = None
             enc_blob = row["embedding_enc"]
             emb_path = row["embedding_path"]
@@ -279,7 +411,8 @@ class AttendanceDB:
                     "id": sid,
                     "name": row["name"],
                     "roll_no": row["roll_no"],
-                    "course": row["course"],
+                    "course": enrolled_courses[0] if enrolled_courses else row["course"],
+                    "courses": enrolled_courses,
                     "embedding": np.asarray(emb, dtype=np.float32).ravel(),
                 }
         return gallery
@@ -734,7 +867,7 @@ class AttendanceDB:
         }
 
     def get_distinct_courses(self) -> List[str]:
-        """Return distinct courses from students and attendance tables."""
+        """Return distinct courses from attendance, students, and student_courses tables."""
         with self._lock:
             rows = (
                 self._get_conn()
@@ -743,6 +876,8 @@ class AttendanceDB:
                     SELECT DISTINCT course FROM attendance WHERE course != ''
                     UNION
                     SELECT DISTINCT course FROM students WHERE course != ''
+                    UNION
+                    SELECT DISTINCT course FROM student_courses WHERE course != ''
                     ORDER BY course ASC
                     """
                 )
@@ -752,24 +887,42 @@ class AttendanceDB:
 
     def get_student(self, student_id: int) -> Optional[Dict[str, Any]]:
         with self._lock:
-            row = (
-                self._get_conn()
-                .execute("SELECT * FROM students WHERE id = ?", (student_id,))
-                .fetchone()
-            )
-            return self._row_to_student_dict(row) if row is not None else None
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT * FROM students WHERE id = ?", (student_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            course_rows = conn.execute(
+                """
+                SELECT course FROM student_courses
+                WHERE student_id = ?
+                ORDER BY created_at ASC, course ASC
+                """,
+                (student_id,),
+            ).fetchall()
+            enrolled_courses = [str(r["course"]) for r in course_rows]
+            return self._row_to_student_dict(row, enrolled_courses=enrolled_courses)
 
     def get_student_by_roll(self, roll_no: str) -> Optional[Dict[str, Any]]:
         with self._lock:
-            row = (
-                self._get_conn()
-                .execute(
-                    "SELECT * FROM students WHERE LOWER(roll_no) = LOWER(?)",
-                    (roll_no.strip(),),
-                )
-                .fetchone()
-            )
-            return self._row_to_student_dict(row) if row is not None else None
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT * FROM students WHERE LOWER(roll_no) = LOWER(?)",
+                (roll_no.strip(),),
+            ).fetchone()
+            if row is None:
+                return None
+            course_rows = conn.execute(
+                """
+                SELECT course FROM student_courses
+                WHERE student_id = ?
+                ORDER BY created_at ASC, course ASC
+                """,
+                (int(row["id"]),),
+            ).fetchall()
+            enrolled_courses = [str(r["course"]) for r in course_rows]
+            return self._row_to_student_dict(row, enrolled_courses=enrolled_courses)
 
     def get_all_students(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -778,7 +931,11 @@ class AttendanceDB:
                 .execute("SELECT * FROM students WHERE is_active = 1 ORDER BY id DESC")
                 .fetchall()
             )
-            return [self._row_to_student_dict(row) for row in rows]
+            course_map = self._get_student_courses_map()
+            return [
+                self._row_to_student_dict(row, enrolled_courses=course_map.get(int(row["id"])))
+                for row in rows
+            ]
 
     def close(self) -> None:
         with self._lock:

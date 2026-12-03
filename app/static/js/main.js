@@ -3,6 +3,7 @@
 document.addEventListener("DOMContentLoaded", () => {
     initAutoDismissAlerts();
     initDeleteConfirmations();
+    initCourseManagementModal();
     initStudentSearchFilter();
     initAuditLogFilter();
     initFileUploadDropZones();
@@ -76,6 +77,47 @@ function initDeleteConfirmations() {
             }
         });
     }
+}
+
+function initCourseManagementModal() {
+    const modalEl = document.getElementById("editCoursesModal");
+    const nameEl = document.getElementById("coursesModalStudentName");
+    const formEl = document.getElementById("editCoursesForm");
+    const buttons = document.querySelectorAll(".open-courses-modal-btn");
+    if (!modalEl || !formEl || !buttons.length) return;
+
+    buttons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const url = btn.getAttribute("data-courses-url") || "";
+            const studentName = btn.getAttribute("data-student-name") || "this student";
+            let currentCourses = [];
+            try {
+                currentCourses = JSON.parse(btn.getAttribute("data-student-courses") || "[]");
+            } catch (_) {
+                currentCourses = [];
+            }
+            const normalizedSet = new Set(
+                currentCourses.map((c) => String(c || "").trim().toLowerCase()).filter(Boolean)
+            );
+
+            if (nameEl) nameEl.textContent = studentName;
+            formEl.setAttribute("action", url);
+            formEl.querySelectorAll(".edit-course-checkbox").forEach((cb) => {
+                cb.checked = normalizedSet.has(String(cb.value || "").trim().toLowerCase());
+            });
+            if (typeof bootstrap !== "undefined") {
+                bootstrap.Modal.getOrCreateInstance(modalEl).show();
+            }
+        });
+    });
+
+    formEl.addEventListener("submit", (event) => {
+        const checked = formEl.querySelectorAll(".edit-course-checkbox:checked");
+        if (!checked.length) {
+            event.preventDefault();
+            window.alert("Please select at least one course for the student.");
+        }
+    });
 }
 
 function initStudentSearchFilter() {
@@ -261,16 +303,21 @@ function formatScanSummary(data) {
     const present = faces.filter((f) => f.status === "present");
     const dup = faces.filter((f) => f.status === "duplicate");
     const flagged = faces.filter((f) => f.status === "flagged");
+    const notEnrolled = faces.filter((f) => f.status === "not_enrolled");
     const rejected = faces.filter((f) => f.status === "rejected");
 
     const parts = [];
     if (present.length) parts.push(`Marked Present: ${present.map((f) => f.name).join(", ")}`);
     if (dup.length) parts.push(`Already Marked Today: ${dup.map((f) => f.name).join(", ")}`);
     if (flagged.length) parts.push(`Flagged for Review: ${flagged.map((f) => f.name).join(", ")}`);
-    if (rejected.length) parts.push(`Unknown Rejected (${rejected.length})`);
+    if (notEnrolled.length) {
+        parts.push(`Not Enrolled in ${data.course || "Course"}: ${notEnrolled.map((f) => f.name).join(", ")}`);
+    }
+    if (rejected.length) parts.push(`Unknown / Not Enrolled (${rejected.length})`);
 
     let tone = "success";
-    if (flagged.length || rejected.length) tone = present.length ? "warning" : "warning";
+    if (notEnrolled.length && !present.length) tone = "danger";
+    else if (flagged.length || rejected.length || notEnrolled.length) tone = "warning";
     else if (dup.length && !present.length) tone = "info";
 
     return {
@@ -612,6 +659,8 @@ function renderLiveScanResult(data) {
             statusHtml = `<span class="status-badge badge-present">Already Marked</span>`;
         } else if (face.status === "flagged") {
             statusHtml = `<span class="status-badge badge-flagged">Flagged</span>`;
+        } else if (face.status === "not_enrolled") {
+            statusHtml = `<span class="status-badge badge-absent">Not Enrolled</span>`;
         }
 
         const texStr = face.texture_score !== null && face.texture_score !== undefined
@@ -693,6 +742,14 @@ function initFormValidation() {
     forms.forEach((form) => {
         form.addEventListener("submit", (event) => {
             let valid = form.checkValidity();
+
+            if (form.id === "enrollForm") {
+                const courseBoxes = form.querySelectorAll(".enroll-course-checkbox");
+                if (courseBoxes.length > 0 && !form.querySelector(".enroll-course-checkbox:checked")) {
+                    valid = false;
+                    window.alert("Please select at least one enrolled course before submitting.");
+                }
+            }
 
             if (form.getAttribute("data-require-image") === "true") {
                 const fileInput = form.querySelector('input[type="file"]');

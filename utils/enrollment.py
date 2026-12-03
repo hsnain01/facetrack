@@ -11,9 +11,17 @@ import cv2
 import numpy as np
 
 from utils.crypto import decrypt_embedding, encrypt_embedding
-from utils.database import AttendanceDB
+from utils.database import AttendanceDB, normalize_course_list
 
 logger = logging.getLogger(__name__)
+
+
+def _entry_enrolled_courses(entry: Dict[str, Any]) -> List[str]:
+    """Return normalized list of courses an enrolled gallery entry belongs to."""
+    return normalize_course_list(
+        courses=entry.get("courses"),
+        primary_course=entry.get("course"),
+    )
 
 
 class EnrollmentManager:
@@ -116,6 +124,7 @@ class EnrollmentManager:
         course: str = "CS101 - Intro to Computer Science",
         consent_given: bool = True,
         image_paths_to_record: Optional[List[str]] = None,
+        courses: Optional[Sequence[str]] = None,
     ) -> int:
         """Detect faces across images, compute averaged template, encrypt, and persist."""
         if not consent_given:
@@ -126,6 +135,11 @@ class EnrollmentManager:
             raise ValueError("Student roll_no must not be empty.")
         if not image_sources:
             raise ValueError("At least one image is required for enrollment.")
+
+        enrolled_courses = normalize_course_list(courses=courses, primary_course=course)
+        if not enrolled_courses:
+            raise ValueError("At least one enrolled course must be selected.")
+        primary_course = enrolled_courses[0]
 
         embeddings: List[np.ndarray] = []
         errors: List[str] = []
@@ -150,7 +164,8 @@ class EnrollmentManager:
                 embedding_path=embedding_path,
                 embedding=avg_embedding if self.encryption_key is not None else None,
                 encryption_key=self.encryption_key,
-                course=course,
+                course=primary_course,
+                courses=enrolled_courses,
                 image_paths=image_paths_to_record or [],
                 consent_given=consent_given,
             )
@@ -163,10 +178,25 @@ class EnrollmentManager:
             "id": student_id,
             "name": name.strip(),
             "roll_no": roll_no.strip(),
-            "course": course,
+            "course": primary_course,
+            "courses": enrolled_courses,
             "embedding": avg_embedding,
         }
         return student_id
+
+    def update_student_courses(
+        self, student_id: int, courses: Sequence[str]
+    ) -> Optional[Dict[str, Any]]:
+        """Update a student's enrolled courses in DB and refresh the in-memory cache."""
+        updated = self.db.update_student_courses(student_id=student_id, courses=courses)
+        if updated is None:
+            return None
+        if student_id in self._embeddings:
+            self._embeddings[student_id]["course"] = updated["course"]
+            self._embeddings[student_id]["courses"] = list(updated["courses"])
+        else:
+            self.refresh_database()
+        return updated
 
     def remove_student(self, student_id: int) -> Optional[Dict[str, Any]]:
         deleted = self.db.delete_student(student_id)
@@ -175,6 +205,17 @@ class EnrollmentManager:
 
     def get_all_embeddings(self) -> Dict[int, Dict[str, Any]]:
         return dict(self._embeddings)
+
+    def get_embeddings_for_course(self, course: str) -> Dict[int, Dict[str, Any]]:
+        """Return only active student embeddings enrolled in ``course``."""
+        target = str(course or "").strip().lower()
+        if not target:
+            return {}
+        return {
+            sid: entry
+            for sid, entry in self._embeddings.items()
+            if any(c.lower() == target for c in _entry_enrolled_courses(entry))
+        }
 
     def refresh_database(self) -> Dict[int, Dict[str, Any]]:
         """Reload and decrypt all active student embeddings from database / disk."""

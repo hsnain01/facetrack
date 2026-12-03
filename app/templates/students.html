@@ -64,10 +64,17 @@
                     </thead>
                     <tbody>
                         {% for student in students %}
-                            <tr class="student-row" data-search="{{ (student.name ~ ' ' ~ student.roll_no ~ ' ' ~ student.course)|lower }}">
+                            {% set student_courses = student.courses or [student.course] %}
+                            <tr class="student-row" data-search="{{ (student.name ~ ' ' ~ student.roll_no ~ ' ' ~ student_courses|join(' '))|lower }}">
                                 <td class="fw-semibold">{{ student.name }}</td>
                                 <td><code>{{ student.roll_no }}</code></td>
-                                <td class="text-muted">{{ student.course }}</td>
+                                <td>
+                                    <div class="d-flex flex-wrap gap-1">
+                                        {% for enrolled_course in student_courses %}
+                                            <span class="spec-pill">{{ enrolled_course }}</span>
+                                        {% endfor %}
+                                    </div>
+                                </td>
                                 <td>
                                     {% if student.consent_given %}
                                         <span class="status-badge badge-present">Signed</span>
@@ -84,7 +91,14 @@
                                         <span class="status-badge badge-absent">{{ student.status|capitalize }}</span>
                                     {% endif %}
                                 </td>
-                                <td class="text-end">
+                                <td class="text-end text-nowrap">
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-primary me-1 open-courses-modal-btn"
+                                            data-courses-url="{{ url_for('main.update_student_courses', student_id=student.id) }}"
+                                            data-student-name="{{ student.name }} ({{ student.roll_no }})"
+                                            data-student-courses='{{ student_courses|tojson }}'>
+                                        <i class="bi bi-journal-check me-1"></i>Courses
+                                    </button>
                                     <button type="button"
                                             class="btn btn-sm btn-outline-danger open-delete-modal-btn"
                                             data-delete-url="{{ url_for('main.delete_student', student_id=student.id) }}"
@@ -133,6 +147,47 @@
                     </button>
                 </form>
             </div>
+        </div>
+    </div>
+</div>
+
+<!-- Manage Student Courses Modal -->
+<div class="modal fade" id="editCoursesModal" tabindex="-1" aria-labelledby="editCoursesModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content" style="background: #242424; border: 1px solid rgba(255,255,255,0.14); color: #ffffff;">
+            <form id="editCoursesForm" method="POST" action="">
+                <div class="modal-header border-secondary">
+                    <h5 class="modal-title fw-bold text-uppercase" id="editCoursesModalLabel">
+                        <i class="bi bi-journal-check text-coral me-2"></i>Manage Enrolled Courses
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-muted mb-3">
+                        Select the courses <strong id="coursesModalStudentName" class="text-white"></strong> is enrolled in. Attendance will only be permitted in checked courses.
+                    </p>
+                    <div id="editCoursesCheckboxes">
+                        {% for course in courses %}
+                            <div class="form-check mb-2">
+                                <input class="form-check-input edit-course-checkbox"
+                                       type="checkbox"
+                                       name="courses"
+                                       value="{{ course }}"
+                                       id="editCourse_{{ loop.index }}">
+                                <label class="form-check-label small" for="editCourse_{{ loop.index }}">
+                                    {{ course }}
+                                </label>
+                            </div>
+                        {% endfor %}
+                    </div>
+                </div>
+                <div class="modal-footer border-secondary">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm">
+                        <i class="bi bi-check2-circle me-1"></i>Save Courses
+                    </button>
+                </div>
+            </form>
         </div>
     </div>
 </div>

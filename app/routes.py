@@ -119,6 +119,10 @@ def _parse_audit_log_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         summary_parts.append(f"encrypted: {kv['encrypted']}")
     if kv.get("expires_at"):
         summary_parts.append(f"expires: {kv['expires_at']}")
+    if kv.get("courses"):
+        summary_parts.append(f"courses: {kv['courses']}")
+    if kv.get("enrolled_in"):
+        summary_parts.append(f"enrolled in: {kv['enrolled_in']}")
     if kv.get("records") or kv.get("count"):
         cnt = kv.get("records") or kv.get("count")
         summary_parts.append(f"rows: {cnt}")
@@ -129,12 +133,19 @@ def _parse_audit_log_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
 
     summary_display = " • ".join(summary_parts) if summary_parts else (details or "—")
 
-    if action in {"MARK_ATTENDANCE", "ENROLL_STUDENT", "APPROVE_ATTENDANCE", "ADMIN_LOGIN"}:
+    if action in {
+        "MARK_ATTENDANCE",
+        "ENROLL_STUDENT",
+        "APPROVE_ATTENDANCE",
+        "ADMIN_LOGIN",
+        "UPDATE_STUDENT_COURSES",
+    }:
         action_tone = "present"
     elif action in {"FLAG_ATTENDANCE", "EXPORT_CSV", "EXPORT_AUDIT_LOGS", "RETENTION_CLEANUP"}:
         action_tone = "flagged"
     elif action in {
         "UNKNOWN_REJECTED",
+        "NOT_ENROLLED_REJECTED",
         "DELETE_STUDENT",
         "DELETE_ATTENDANCE",
         "REJECT_ATTENDANCE",
@@ -345,9 +356,14 @@ def enroll():
 
     name = request.form.get("name", "").strip()
     roll_no = request.form.get("roll_no", "").strip()
-    course = request.form.get("course", "").strip() or (
-        courses[0] if courses else "CS101 - Intro to Computer Science"
-    )
+    selected_courses = [c.strip() for c in request.form.getlist("courses") if c.strip()]
+    single_course = request.form.get("course", "").strip()
+    if not selected_courses:
+        fallback_course = single_course or (
+            courses[0] if courses else "CS101 - Intro to Computer Science"
+        )
+        selected_courses = [fallback_course]
+    course = selected_courses[0]
     consent_given = request.form.get("consent_given") in ("on", "true", "1", "yes")
 
     if not consent_given:
@@ -401,6 +417,7 @@ def enroll():
             name=name,
             roll_no=roll_no,
             course=course,
+            courses=selected_courses,
             images_bytes=image_bytes_list,
             consent_given=consent_given,
             keep_raw_images=bool(current_app.config.get("KEEP_RAW_ENROLLMENT_IMAGES", False)),
@@ -411,7 +428,7 @@ def enroll():
         return redirect(url_for("main.enroll"))
 
     flash(
-        f"Enrolled {name} ({roll_no}) with Fernet-encrypted template from {frames_count} sample(s). Raw photos were minimized.",
+        f"Enrolled {name} ({roll_no}) in {', '.join(selected_courses)} with Fernet-encrypted template from {frames_count} sample(s). Raw photos were minimized.",
         "success",
     )
     return redirect(url_for("main.students"))
@@ -596,7 +613,34 @@ def students():
         "students.html",
         students=student_list,
         student_count=len(student_list),
+        courses=_get_course_choices(),
     )
+
+
+@main.route("/students/<int:student_id>/courses", methods=["POST"])
+@admin_required
+def update_student_courses(student_id: int):
+    """Update the list of courses an existing student is enrolled in."""
+    _, _, enrollment = _get_components()
+    selected_courses = [c.strip() for c in request.form.getlist("courses") if c.strip()]
+    if not selected_courses:
+        flash("Please select at least one course for the student.", "warning")
+        return redirect(url_for("main.students"))
+
+    try:
+        updated = enrollment.update_student_courses(student_id, selected_courses)
+    except Exception as exc:
+        flash(f"Failed to update courses: {exc}", "danger")
+        return redirect(url_for("main.students"))
+
+    if not updated:
+        flash(f"Student #{student_id} could not be found.", "warning")
+    else:
+        flash(
+            f"Updated courses for {updated['name']} ({updated['roll_no']}): {', '.join(updated['courses'])}.",
+            "success",
+        )
+    return redirect(url_for("main.students"))
 
 
 @main.route("/students/delete/<int:student_id>", methods=["POST"])

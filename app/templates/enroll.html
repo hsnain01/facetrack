@@ -39,12 +39,23 @@
                     </div>
 
                     <div class="mb-3">
-                        <label for="course" class="form-label small text-uppercase fw-bold text-muted" style="letter-spacing: 0.05em;">Primary Course</label>
-                        <select class="form-select" id="course" name="course">
+                        <label class="form-label small text-uppercase fw-bold text-muted" style="letter-spacing: 0.05em;">Enrolled Courses <span class="text-coral">*</span></label>
+                        <div class="border border-secondary rounded p-3 bg-dark-subtle" id="enrollCoursesGroup">
                             {% for course in courses %}
-                                <option value="{{ course }}">{{ course }}</option>
+                                <div class="form-check {% if not loop.last %}mb-2{% endif %}">
+                                    <input class="form-check-input enroll-course-checkbox"
+                                           type="checkbox"
+                                           name="courses"
+                                           value="{{ course }}"
+                                           id="enrollCourse_{{ loop.index }}"
+                                           {% if loop.first %}checked{% endif %}>
+                                    <label class="form-check-label small" for="enrollCourse_{{ loop.index }}">
+                                        {{ course }}
+                                    </label>
+                                </div>
                             {% endfor %}
-                        </select>
+                        </div>
+                        <div class="form-text text-muted small">Attendance is strictly restricted to checked courses.</div>
                     </div>
 
                     <div class="mb-3">

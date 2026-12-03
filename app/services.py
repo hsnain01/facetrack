@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from utils.database import AttendanceDB
+from utils.database import AttendanceDB, normalize_course_list
 from utils.enrollment import EnrollmentManager
 from utils.face_detector import FaceDetector
 from utils.face_recognizer import FaceRecognizer
@@ -84,6 +84,7 @@ class AttendancePipeline:
         consent_given: bool,
         keep_raw_images: bool = False,
         enrollment_folder: Optional[str] = None,
+        courses: Optional[Sequence[str]] = None,
     ) -> Tuple[int, int]:
         """Decode uploaded/captured frames, enroll student, and return (student_id, valid_frames_used)."""
         frames: List[np.ndarray] = []
@@ -112,6 +113,7 @@ class AttendancePipeline:
                 roll_no=roll_no,
                 image_sources=frames,
                 course=course,
+                courses=courses,
                 consent_given=consent_given,
                 image_paths_to_record=saved_paths,
             )
@@ -125,19 +127,99 @@ class AttendancePipeline:
                         pass
             raise
 
+    @staticmethod
+    def _entry_enrolled_courses(entry: Dict[str, Any]) -> List[str]:
+        return normalize_course_list(
+            courses=entry.get("courses"),
+            primary_course=entry.get("course"),
+        )
+
+    @classmethod
+    def _partition_gallery_by_course(
+        cls,
+        all_gallery: Dict[int, Dict[str, Any]],
+        target_course: str,
+    ) -> Tuple[Dict[int, Dict[str, Any]], Dict[int, Dict[str, Any]]]:
+        """Split active biometric gallery into students enrolled in ``target_course`` vs others."""
+        target_norm = str(target_course or "").strip().lower()
+        course_gallery: Dict[int, Dict[str, Any]] = {}
+        other_gallery: Dict[int, Dict[str, Any]] = {}
+        for sid, entry in all_gallery.items():
+            enrolled = cls._entry_enrolled_courses(entry)
+            if target_norm and any(c.lower() == target_norm for c in enrolled):
+                course_gallery[sid] = entry
+            else:
+                other_gallery[sid] = entry
+        return course_gallery, other_gallery
+
+    def _identify_for_course(
+        self,
+        embedding: np.ndarray,
+        course_gallery: Dict[int, Dict[str, Any]],
+        other_gallery: Dict[int, Dict[str, Any]],
+    ) -> Tuple[Dict[str, Any], str, List[str]]:
+        """Evaluate identity strictly against ``course_gallery`` first, checking ``other_gallery`` only to reject unenrolled students cleanly."""
+        course_rec = self.recognizer.identify_with_policy(
+            embedding=embedding,
+            database=course_gallery,
+            accept_threshold=self.accept_threshold,
+            flag_threshold=self.flag_threshold,
+            metric="cosine",
+            min_margin=self.min_margin,
+        )
+        other_rec = (
+            self.recognizer.identify_with_policy(
+                embedding=embedding,
+                database=other_gallery,
+                accept_threshold=self.accept_threshold,
+                flag_threshold=self.flag_threshold,
+                metric="cosine",
+                min_margin=self.min_margin,
+            )
+            if other_gallery
+            else None
+        )
+
+        if course_rec["decision"] == "accept":
+            if (
+                other_rec is not None
+                and other_rec["decision"] == "accept"
+                and (float(other_rec["confidence"]) - float(course_rec["confidence"])) >= self.min_margin
+            ):
+                other_entry = other_gallery.get(other_rec["student_id"], {})
+                return other_rec, "not_enrolled", self._entry_enrolled_courses(other_entry)
+            return course_rec, "enrolled", []
+
+        if course_rec["decision"] == "flag":
+            if (
+                other_rec is not None
+                and other_rec["decision"] == "accept"
+                and float(other_rec["confidence"]) > float(course_rec["confidence"])
+            ):
+                other_entry = other_gallery.get(other_rec["student_id"], {})
+                return other_rec, "not_enrolled", self._entry_enrolled_courses(other_entry)
+            return course_rec, "enrolled", []
+
+        if other_rec is not None and other_rec["decision"] == "accept":
+            other_entry = other_gallery.get(other_rec["student_id"], {})
+            return other_rec, "not_enrolled", self._entry_enrolled_courses(other_entry)
+
+        return course_rec, "unknown", []
+
     def process_attendance_frames(
         self,
         frames_bytes: Sequence[bytes],
         course: str,
         liveness_strategy: str = "combined",
     ) -> Dict[str, Any]:
-        """Detect ALL faces in frame, recognize each, check liveness, and mark attendance.
+        """Detect ALL faces in frame, verify enrollment in ``course``, check liveness, and mark attendance.
 
         Supports:
         - Single uploaded image (including multi-face classroom photos): runs Texture PAD.
         - Multi-frame webcam burst (2+ frames): runs combined LBP Texture + EAR Blink PAD.
         """
         t_start = time.perf_counter()
+        target_course = str(course or "").strip()
         frames_bgr: List[np.ndarray] = []
         for raw in frames_bytes:
             try:
@@ -179,7 +261,8 @@ class AttendancePipeline:
                 "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
             }
 
-        gallery = self.enrollment_manager.get_all_embeddings()
+        all_gallery = self.enrollment_manager.get_all_embeddings()
+        course_gallery, other_gallery = self._partition_gallery_by_course(all_gallery, target_course)
         face_results: List[Dict[str, Any]] = []
         annotated_dets: List[Dict[str, Any]] = []
 
@@ -196,13 +279,10 @@ class AttendancePipeline:
             )
 
             embedding = self.recognizer.get_embedding(aligned_face)
-            rec = self.recognizer.identify_with_policy(
+            rec, enrollment_status, enrolled_courses = self._identify_for_course(
                 embedding=embedding,
-                database=gallery,
-                accept_threshold=self.accept_threshold,
-                flag_threshold=self.flag_threshold,
-                metric="cosine",
-                min_margin=self.min_margin,
+                course_gallery=course_gallery,
+                other_gallery=other_gallery,
             )
 
             # Liveness check: Texture on face crop + Blink EAR across frames_history (when >=2 frames)
@@ -226,8 +306,18 @@ class AttendancePipeline:
             roll_no = rec["roll_no"]
 
             reasons: List[str] = []
-            if rec_decision == "reject":
-                reasons.append(f"Unknown face (similarity {confidence * 100:.1f}% < {self.flag_threshold * 100:.0f}%)")
+            if enrollment_status == "not_enrolled":
+                enrolled_str = ", ".join(enrolled_courses) if enrolled_courses else "none"
+                reasons.append(
+                    f"Not enrolled in {target_course} (enrolled in: {enrolled_str})"
+                )
+            elif rec_decision == "reject":
+                if not course_gallery:
+                    reasons.append(f"No students are enrolled in {target_course}")
+                else:
+                    reasons.append(
+                        f"Unknown face for {target_course} (similarity {confidence * 100:.1f}% < {self.flag_threshold * 100:.0f}%)"
+                    )
             elif rec.get("ambiguous"):
                 runner_up = rec.get("second_best_name") or "another student"
                 runner_score = float(rec.get("second_best_score") or 0.0) * 100.0
@@ -237,12 +327,26 @@ class AttendancePipeline:
             elif rec_decision == "flag":
                 reasons.append(f"Low confidence ({confidence * 100:.1f}% in borderline range)")
 
-            if not is_live:
+            if enrollment_status != "not_enrolled" and not is_live:
                 reasons.append(
                     f"Liveness failed ({liveness_score * 100:.1f}%, {liveness_method})"
                 )
 
-            if rec_decision == "reject":
+            if enrollment_status == "not_enrolled":
+                final_status = "not_enrolled"
+                flagged = False
+                marked_in_db = False
+                duplicate_skipped = False
+                box_label = f"Not Enrolled ({student_name})"
+                self.db.log_access(
+                    action="NOT_ENROLLED_REJECTED",
+                    details=(
+                        f"student_id={student_id}, name={student_name}, roll_no={roll_no}, "
+                        f"course={target_course}, enrolled_in={' | '.join(enrolled_courses) or 'none'}, "
+                        f"best_sim={confidence:.3f}, live={liveness_score:.3f}"
+                    ),
+                )
+            elif rec_decision == "reject":
                 # Open-set unknown person rejection: NEVER force match to nearest identity
                 final_status = "rejected"
                 flagged = False
@@ -251,7 +355,7 @@ class AttendancePipeline:
                 box_label = f"Unknown ({confidence * 100:.0f}%)"
                 self.db.log_access(
                     action="UNKNOWN_REJECTED",
-                    details=f"course={course}, best_sim={confidence:.3f}, live={liveness_score:.3f}",
+                    details=f"course={target_course}, best_sim={confidence:.3f}, live={liveness_score:.3f}",
                 )
             elif rec_decision == "accept" and is_live:
                 final_status = "present"
@@ -260,7 +364,7 @@ class AttendancePipeline:
                     student_id=student_id,
                     student_name=student_name,
                     roll_no=roll_no,
-                    course=course,
+                    course=target_course,
                     confidence=confidence,
                     liveness_score=liveness_score,
                     liveness_method=liveness_method,
@@ -288,7 +392,7 @@ class AttendancePipeline:
                     student_id=student_id,
                     student_name=student_name,
                     roll_no=roll_no,
-                    course=course,
+                    course=target_course,
                     confidence=confidence,
                     liveness_score=liveness_score,
                     liveness_method=liveness_method,
@@ -328,6 +432,7 @@ class AttendancePipeline:
                     "flagged": flagged,
                     "duplicate_skipped": duplicate_skipped,
                     "marked": marked_in_db,
+                    "enrolled_courses": enrolled_courses,
                     "notes": "; ".join(reasons) if reasons else "Verified automatically",
                 }
             )
@@ -338,7 +443,7 @@ class AttendancePipeline:
         return {
             "success": True,
             "error": None,
-            "course": course,
+            "course": target_course,
             "faces_detected": len(face_results),
             "faces": face_results,
             "annotated_image": encode_bgr_to_base64_jpeg(annotated_img, quality=70),

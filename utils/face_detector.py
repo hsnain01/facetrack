@@ -661,7 +661,7 @@ class FaceDetector:
                 box_color = (34, 197, 94)      # green (BGR)
             elif status == "flagged":
                 box_color = (22, 115, 249)     # orange (BGR)
-            elif status == "rejected" or status == "unknown":
+            elif status in {"rejected", "unknown", "not_enrolled"}:
                 box_color = (68, 68, 239)      # red (BGR)
             else:
                 box_color = (0, 220, 100)

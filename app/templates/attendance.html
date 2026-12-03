@@ -41,6 +41,7 @@
                                 <option value="{{ course }}" {% if selected_course == course %}selected{% endif %}>{{ course }}</option>
                             {% endfor %}
                         </select>
+                        <div class="form-text text-muted small mt-1">Only students enrolled in this course can mark attendance.</div>
                     </div>
                     <div class="col-md-5">
                         <label for="liveStrategy" class="form-label small text-uppercase fw-bold text-muted mb-1">Liveness Mode</label>
@@ -169,6 +170,8 @@
                                             <span class="status-badge badge-present">Already Marked</span>
                                         {% elif face.status == 'flagged' %}
                                             <span class="status-badge badge-flagged">Flagged</span>
+                                        {% elif face.status == 'not_enrolled' %}
+                                            <span class="status-badge badge-absent">Not Enrolled</span>
                                         {% else %}
                                             <span class="status-badge badge-absent">Unknown Rejected</span>
                                         {% endif %}

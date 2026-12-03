@@ -40,6 +40,12 @@ cat > "$PLIST_PATH" <<EOF
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+    <key>AbandonProcessGroup</key>
+    <true/>
     <key>StandardOutPath</key>
     <string>${PROJECT_DIR}/data/service_stdout.log</string>
     <key>StandardErrorPath</key>
